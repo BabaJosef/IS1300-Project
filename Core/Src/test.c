@@ -35,6 +35,9 @@
         fn();                             \
     } while (0)
 
+/** Step of the Task 3 simulation, in ms: the real control period (Task 3 RTOS design). */
+#define CONTROL_STEP_MS  10U
+
 /** Largest value the Task 5 UART protocol can carry (16-bit). */
 #define MAX_CONFIG_VALUE_MS  65535U
 
@@ -200,12 +203,12 @@ static void Test_DisplayBarHeight(void)
 }
 
 /**
- * @brief  Task 3 safety: one minute of scripted traffic, checked every ms.
+ * @brief  Task 3 safety: one minute of scripted traffic, checked every 10 ms.
  *
  * PL1 is pressed while the vertical road is green, PL2 while PL1 is
  * still being served, then cars arrive on both roads and PL2 is pressed
- * again. Every millisecond the lights are checked against the safety
- * rules; the checks below report whether any millisecond broke them.
+ * again. At every step the lights are checked against the safety rules;
+ * the checks below report whether any step broke them.
  */
 static void Test_CrossingSafety(void)
 {
@@ -221,7 +224,7 @@ static void Test_CrossingSafety(void)
     Config_SetDefaults(&cfg);
     Crossing_Init(&x, 0U);
 
-    for (uint32_t t = 0U; t < 60000U; t++) {
+    for (uint32_t t = 0U; t < 60000U; t += CONTROL_STEP_MS) {
         in.ped[0] = (t >= 1000U && t < 1100U);
         in.ped[1] = (t >= 2000U && t < 2100U) || (t >= 30000U && t < 30100U);
         in.car[0] = (t >= 15000U && t < 40000U);
