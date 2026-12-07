@@ -1,9 +1,0 @@
-../Core/Src/hardware.c:49:6:Config_SetDefaults	16	static
-../Core/Src/hardware.c:79:6:Timer_Elapsed	24	static
-../Core/Src/hardware.c:91:6:Debounce_Init	24	static
-../Core/Src/hardware.c:117:6:Debounce_Update	24	static
-../Core/Src/hardware.c:153:6:Debounce_Pressed	16	static
-../Core/Src/hardware.c:165:6:SR_Init	8	static
-../Core/Src/hardware.c:195:6:SR_Write	24	static
-../Core/Src/hardware.c:222:6:Inputs_ReadCar	16	static
-../Core/Src/hardware.c:258:6:Inputs_ReadPed	16	static

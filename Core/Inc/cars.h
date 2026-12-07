@@ -3,6 +3,7 @@
  * @brief   State machine and logic for Task 2:
  *          Car crossing.
  * @author  Bryan, Josef
+ * @date    2026-12-07
  */
 
 #ifndef INC_CARS_H_
@@ -38,6 +39,12 @@ typedef struct
 
     Debounce cars[4];
 
+    /* Pedestrian requests (Task 3 only; all false in Task 2) */
+    bool pedStopVertical;     /**< PL1 needs the vertical road stopped now. */
+    bool pedHoldVertical;     /**< PL1 request active: keep vertical red. */
+    bool pedStopHorizontal;   /**< PL2 needs the horizontal road stopped now. */
+    bool pedHoldHorizontal;   /**< PL2 request active: keep horizontal red. */
+
 } CarCrossing;
 
 /* Functions -----------------------------------------------------------------*/
@@ -58,5 +65,18 @@ void CarCrossing_UpdateState(CarCrossing *car,
 
 /* LED output */
 uint32_t CarCrossing_GetLights(const CarCrossing *car);
+
+/* Pedestrian coordination (Task 3) */
+void CarCrossing_SetPedestrians(CarCrossing *car,
+                                bool stopVertical, bool holdVertical,
+                                bool stopHorizontal, bool holdHorizontal);
+bool CarCrossing_IsVerticalStopped(const CarCrossing *car);
+bool CarCrossing_IsHorizontalStopped(const CarCrossing *car);
+
+/* Display (Task 4) */
+uint32_t CarCrossing_RemainingGreen(const CarCrossing *car, const TimingConfig *cfg,
+                                    uint32_t now, bool vertical);
+uint32_t CarCrossing_RemainingRed(const CarCrossing *car, const TimingConfig *cfg,
+                                  uint32_t now, bool vertical);
 
 #endif /* INC_CARS_H_ */
