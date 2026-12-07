@@ -1,8 +1,17 @@
 /**
  * @file    test.c
- * @brief   Unit tests, run on the target and reported over UART2.
+ * @brief   Unit tests for the traffic light project.
+ *
+ * All tests run from Test_RunAll() and print PASS or FAIL with a short
+ * description over UART2, followed by a summary. The tests call the same
+ * functions the program uses, with made-up inputs and times, so they need
+ * no hardware. The manual hardware tests are in hwtest.c.
+ *
+ * Time-based tests step through time in CONTROL_STEP_MS steps, the same
+ * period the control loop uses.
+ *
  * @author  Bryan, Josef
- * @date    2026-12-04
+ * @date    2026-12-07
  */
 
 /* Includes ------------------------------------------------------------------*/
@@ -10,6 +19,8 @@
 #include <stdint.h>
 #include "test.h"
 #include "hardware.h"
+#include "pedestrian.h"
+#include "cars.h"
 #include "crossing.h"
 #include "display.h"
 
@@ -17,11 +28,15 @@
 
 /** Count a test; print PASS or FAIL with its description. */
 #define CHECK(desc, cond)                                               \
-    do {                                                                \
+    do                                                                  \
+    {                                                                   \
         testsRun++;                                                     \
-        if (cond) {                                                     \
+        if (cond)                                                       \
+        {                                                               \
             printf("  PASS  %s\r\n", (desc));                           \
-        } else {                                                        \
+        }                                                               \
+        else                                                            \
+        {                                                               \
             testsFailed++;                                              \
             printf("  FAIL  %s  [%s]  (%s:%d)\r\n",                     \
                    (desc), #cond, __FILE__, __LINE__);                  \
@@ -29,21 +44,852 @@
     } while (0)
 
 /** Print a suite's name, then run it. */
-#define RUN_SUITE(fn)                     \
-    do {                                  \
-        printf("\r\n[%s]\r\n", #fn);      \
-        fn();                             \
+#define RUN_SUITE(fn)                                                   \
+    do                                                                  \
+    {                                                                   \
+        printf("\r\n[%s]\r\n", #fn);                                    \
+        fn();                                                           \
     } while (0)
 
-/** Step of the Task 3 simulation, in ms: the real control period (Task 3 RTOS design). */
-#define CONTROL_STEP_MS  10U
+/** Time step of the simulated tests, in ms (the control period). */
+#define CONTROL_STEP_MS      10U
 
 /** Largest value the Task 5 UART protocol can carry (16-bit). */
 #define MAX_CONFIG_VALUE_MS  65535U
 
+/** Light colours decoded from an LED pattern, for the time-based tests. */
+#define COLOUR_RED     'R'
+#define COLOUR_YELLOW  'Y'
+#define COLOUR_GREEN   'G'
+#define COLOUR_OFF     '-'
+
 /* Private variables ---------------------------------------------------------*/
+
 static int testsRun    = 0;  /**< Checks executed in this run. */
 static int testsFailed = 0;  /**< Checks that failed in this run. */
+
+/* Private function prototypes -----------------------------------------------*/
+
+static bool ValueInRange(uint32_t value);
+static char Colour(uint32_t lights, uint32_t red, uint32_t yellow, uint32_t green);
+static void Step_Pedestrian(PedestrianCrossing *ped, const TimingConfig *cfg,
+                            bool button, bool carsStopped, uint32_t now);
+static void Step_Car(CarCrossing *car, const TimingConfig *cfg,
+                     bool vertical, bool horizontal, uint32_t now);
+
+/* Public functions ----------------------------------------------------------*/
+
+/**
+ * @brief  Run every test suite and print a summary over UART2.
+ */
+void Test_RunAll(void)
+{
+    testsRun    = 0;
+    testsFailed = 0;
+
+    printf("\r\n--- Running tests ---\r\n");
+
+    /* Configuration and timing */
+    RUN_SUITE(Test_Config_SetDefaults);
+    RUN_SUITE(Test_Timer_Elapsed);
+    RUN_SUITE(Test_Timer_Remaining);
+
+    /* Debounce */
+    RUN_SUITE(Test_Debounce_Init);
+    RUN_SUITE(Test_Debounce_Update);
+    RUN_SUITE(Test_Debounce_Pressed);
+
+    /* Brightness and display (Task 4) */
+    RUN_SUITE(Test_Brightness_FromAdc);
+    RUN_SUITE(Test_Display_BarHeight);
+
+    /* Pedestrian crossing (Task 1) */
+    RUN_SUITE(Test_Pedestrian_Init);
+    RUN_SUITE(Test_Pedestrian_Request);
+    RUN_SUITE(Test_Pedestrian_Indicator);
+    RUN_SUITE(Test_Pedestrian_IgnoresPressDuringCycle);
+    RUN_SUITE(Test_Pedestrian_WaitsForCars);
+    RUN_SUITE(Test_Pedestrian_SecondCrossing);
+    RUN_SUITE(Test_Pedestrian_Remaining);
+
+    /* Car crossing (Task 2) */
+    RUN_SUITE(Test_CarCrossing_Init);
+    RUN_SUITE(Test_CarCrossing_NoCars);
+    RUN_SUITE(Test_CarCrossing_StaysGreen);
+    RUN_SUITE(Test_CarCrossing_Immediate);
+    RUN_SUITE(Test_CarCrossing_MaxWait);
+    RUN_SUITE(Test_CarCrossing_Safety);
+    RUN_SUITE(Test_CarCrossing_Remaining);
+
+    /* Complete crossing (Task 3) */
+    RUN_SUITE(Test_Crossing_Safety);
+    RUN_SUITE(Test_Crossing_Remaining);
+
+    printf("\r\n%d run, %d failed\r\n", testsRun, testsFailed);
+}
+
+/* --- Configuration and timing ----------------------------------------------*/
+
+/**
+ * @brief  Config_SetDefaults sets the agreed values, which also meet the
+ *         rules between them.
+ */
+void Test_Config_SetDefaults(void)
+{
+    TimingConfig cfg = {0};
+
+    Config_SetDefaults(&cfg);
+
+    /* Agreed default values */
+    CHECK("toggleFreq default is 500 ms",       cfg.toggleFreq      == 500U);
+    CHECK("pedestrianDelay default is 3000 ms", cfg.pedestrianDelay == 3000U);
+    CHECK("walkingDelay default is 5000 ms",    cfg.walkingDelay    == 5000U);
+    CHECK("orangeDelay default is 2000 ms",     cfg.orangeDelay     == 2000U);
+    CHECK("greenDelay default is 6000 ms",      cfg.greenDelay      == 6000U);
+    CHECK("redDelayMax default is 10000 ms",    cfg.redDelayMax     == 10000U);
+
+    /* Every value fits the 16-bit UART protocol (Task 5) */
+    CHECK("all values are 1..65535 ms",
+          ValueInRange(cfg.toggleFreq)  && ValueInRange(cfg.pedestrianDelay) &&
+          ValueInRange(cfg.walkingDelay) && ValueInRange(cfg.orangeDelay) &&
+          ValueInRange(cfg.greenDelay)  && ValueInRange(cfg.redDelayMax));
+
+    /* Rules between the values */
+    CHECK("orange phase fits inside pedestrianDelay (R1.3, R1.6)",
+          cfg.orangeDelay < cfg.pedestrianDelay);
+    CHECK("indicator toggles before the crossing turns green (R1.2)",
+          cfg.toggleFreq < cfg.pedestrianDelay);
+
+    /* NULL pointer handling: reaching the check is the pass */
+    Config_SetDefaults(NULL);
+    CHECK("NULL config pointer returns safely", true);
+}
+
+/**
+ * @brief  Timer_Elapsed before, at and after the duration, and across the
+ *         tick counter wrap.
+ */
+void Test_Timer_Elapsed(void)
+{
+    /* Duration has not passed */
+    CHECK("not elapsed halfway",          !Timer_Elapsed(100U, 150U, 100U));
+    CHECK("not elapsed 1 ms before",      !Timer_Elapsed(100U, 199U, 100U));
+
+    /* Exactly at and after the duration */
+    CHECK("elapsed exactly at duration",   Timer_Elapsed(100U, 200U, 100U));
+    CHECK("elapsed after duration",        Timer_Elapsed(100U, 250U, 100U));
+
+    /* Zero duration */
+    CHECK("zero duration elapsed immediately", Timer_Elapsed(100U, 100U, 0U));
+
+    /* Tick counter overflow */
+    CHECK("elapsed across the wrap (100 of 100 ms)",
+          Timer_Elapsed(UINT32_MAX - 49U, 50U, 100U));
+    CHECK("not elapsed across the wrap (99 of 100 ms)",
+          !Timer_Elapsed(UINT32_MAX - 49U, 49U, 100U));
+}
+
+/**
+ * @brief  Timer_Remaining counts down to 0 and survives the tick wrap.
+ */
+void Test_Timer_Remaining(void)
+{
+    CHECK("full time left at the start",  Timer_Remaining(1000U, 1000U, 2000U) == 2000U);
+    CHECK("half time left halfway",       Timer_Remaining(1000U, 2000U, 2000U) == 1000U);
+    CHECK("0 left exactly at the end",    Timer_Remaining(1000U, 3000U, 2000U) == 0U);
+    CHECK("0 left after the end",         Timer_Remaining(1000U, 9000U, 2000U) == 0U);
+    CHECK("correct across the wrap (272 of 300 ms)",
+          Timer_Remaining(0xFFFFFF00U, 0x10U, 300U) == 28U);
+}
+
+/* --- Debounce --------------------------------------------------------------*/
+
+/**
+ * @brief  Debounce_Init sets every field, for both starting states.
+ */
+void Test_Debounce_Init(void)
+{
+    Debounce db = {0};
+
+    /* Initialize with an inactive input */
+    Debounce_Init(&db, false, 100U);
+    CHECK("released: stable is false",    db.stable == false);
+    CHECK("released: lastRaw is false",   db.lastRaw == false);
+    CHECK("released: changedAt is now",   db.changedAt == 100U);
+    CHECK("released: no press reported",  db.rose == false);
+
+    /* Initialize with an active input */
+    Debounce_Init(&db, true, 200U);
+    CHECK("pressed: stable is true",      db.stable == true);
+    CHECK("pressed: lastRaw is true",     db.lastRaw == true);
+    CHECK("pressed: changedAt is now",    db.changedAt == 200U);
+    CHECK("pressed: no press reported",   db.rose == false);
+
+    /* NULL pointer handling: reaching the check is the pass */
+    Debounce_Init(NULL, false, 0U);
+    CHECK("NULL filter returns safely", true);
+}
+
+/**
+ * @brief  Debounce_Update accepts a change only after DEBOUNCE_MS without
+ *         further changes.
+ */
+void Test_Debounce_Update(void)
+{
+    Debounce db;
+
+    Debounce_Init(&db, false, 100U);
+
+    /* Starts in the initial state */
+    CHECK("starts released",                  !Debounce_Update(&db, false, 100U));
+
+    /* Press accepted at exactly DEBOUNCE_MS, not before */
+    CHECK("press not accepted immediately",   !Debounce_Update(&db, true, 200U));
+    CHECK("press not accepted 1 ms early",    !Debounce_Update(&db, true, 200U + DEBOUNCE_MS - 1U));
+    CHECK("press accepted at DEBOUNCE_MS",     Debounce_Update(&db, true, 200U + DEBOUNCE_MS));
+    CHECK("held button stays pressed",         Debounce_Update(&db, true, 300U));
+
+    /* Release accepted the same way */
+    CHECK("release not accepted immediately",  Debounce_Update(&db, false, 400U));
+    CHECK("release accepted at DEBOUNCE_MS",  !Debounce_Update(&db, false, 400U + DEBOUNCE_MS));
+
+    /* A glitch shorter than DEBOUNCE_MS is ignored */
+    CHECK("glitch start not accepted",        !Debounce_Update(&db, true, 500U));
+    CHECK("15 ms glitch not accepted",        !Debounce_Update(&db, true, 515U));
+    CHECK("glitch end leaves it released",    !Debounce_Update(&db, false, 516U));
+
+    /* Every bounce restarts the time */
+    Debounce_Update(&db, true,  600U);
+    Debounce_Update(&db, false, 605U);
+    Debounce_Update(&db, true,  610U);
+    CHECK("bounce: not accepted 15 ms after the last change", !Debounce_Update(&db, true, 625U));
+    CHECK("bounce: accepted 20 ms after the last change",      Debounce_Update(&db, true, 630U));
+
+    /* Tick counter overflow */
+    Debounce_Init(&db, false, 0xFFFFFFF0U);
+    Debounce_Update(&db, true, 0xFFFFFFF0U);
+    CHECK("press accepted across the wrap", Debounce_Update(&db, true, 0x00000004U));
+
+    /* NULL pointer handling */
+    CHECK("NULL filter reads as released", !Debounce_Update(NULL, true, 0U));
+}
+
+/**
+ * @brief  Debounce_Pressed reports each accepted press exactly once.
+ */
+void Test_Debounce_Pressed(void)
+{
+    Debounce db;
+
+    Debounce_Init(&db, false, 0U);
+
+    /* No button press */
+    CHECK("no press at start", !Debounce_Pressed(&db));
+
+    /* Button pressed, but not yet accepted */
+    Debounce_Update(&db, true, 10U);
+    CHECK("press not yet accepted", !Debounce_Pressed(&db));
+
+    /* Button press accepted */
+    Debounce_Update(&db, true, 10U + DEBOUNCE_MS);
+    CHECK("press reported once accepted", Debounce_Pressed(&db));
+
+    /* Button is still held */
+    Debounce_Update(&db, true, 100U);
+    CHECK("held button gives no second press", !Debounce_Pressed(&db));
+
+    /* Button released */
+    Debounce_Update(&db, false, 200U);
+    Debounce_Update(&db, false, 200U + DEBOUNCE_MS);
+    CHECK("release is not a press", !Debounce_Pressed(&db));
+
+    /* A short glitch is not a press */
+    Debounce_Update(&db, true,  250U);
+    Debounce_Update(&db, false, 260U);
+    Debounce_Update(&db, false, 290U);
+    CHECK("glitch is not a press", !Debounce_Pressed(&db));
+
+    /* Button pressed a second time */
+    Debounce_Update(&db, true, 300U);
+    Debounce_Update(&db, true, 300U + DEBOUNCE_MS);
+    CHECK("second press reported", Debounce_Pressed(&db));
+
+    /* NULL pointer handling */
+    CHECK("NULL filter reports no press", !Debounce_Pressed(NULL));
+}
+
+/* --- Brightness and display (Task 4) ---------------------------------------*/
+
+/**
+ * @brief  Brightness_FromAdc is proportional to the potentiometer (R4.1).
+ */
+void Test_Brightness_FromAdc(void)
+{
+    CHECK("pot at 0 gives LEDs off",              Brightness_FromAdc(0U) == 0U);
+    CHECK("pot at maximum gives full brightness", Brightness_FromAdc(ADC_MAX) == LED_PWM_FULL);
+    CHECK("pot halfway gives half brightness",    Brightness_FromAdc(2048U) == 500U);
+    CHECK("reading above maximum is clamped",     Brightness_FromAdc(5000U) == LED_PWM_FULL);
+}
+
+/**
+ * @brief  Display_BarHeight shrinks in proportion to the time left (R4.2).
+ */
+void Test_Display_BarHeight(void)
+{
+    CHECK("full time gives a full bar",     Display_BarHeight(3000U, 3000U, 52U) == 52U);
+    CHECK("half time gives a half bar",     Display_BarHeight(1500U, 3000U, 52U) == 26U);
+    CHECK("no time left gives an empty bar", Display_BarHeight(0U, 3000U, 52U) == 0U);
+    CHECK("zero total gives an empty bar",  Display_BarHeight(100U, 0U, 52U) == 0U);
+    CHECK("more than total gives a full bar", Display_BarHeight(4000U, 3000U, 52U) == 52U);
+}
+
+/* --- Pedestrian crossing (Task 1) ------------------------------------------*/
+
+/**
+ * @brief  At initialization the pedestrian crossing is red and the cars
+ *         green (R1.1).
+ */
+void Test_Pedestrian_Init(void)
+{
+    PedestrianCrossing ped;
+    uint32_t lights;
+
+    Pedestrian_Init(&ped, PL1_SW, 0U);
+    lights = Pedestrian_GetLights(&ped);
+
+    CHECK("pedestrian light red (R1.1)",   (lights & PL1_RED) != 0U && (lights & PL1_GREEN) == 0U);
+    CHECK("car lights green (R1.1)",       (lights & (TL1_GREEN | TL3_GREEN)) == (TL1_GREEN | TL3_GREEN));
+    CHECK("indicator off",                 (lights & PL1_BLUE) == 0U);
+    CHECK("no request active",             !Pedestrian_IsActive(&ped));
+}
+
+/**
+ * @brief  One button press runs the whole cycle with the right timing
+ *         (R1.3, R1.4, R1.5, R1.6).
+ *
+ * The button is held from 1000 to 1100 ms; the press is accepted at
+ * 1020 ms after debouncing.
+ */
+void Test_Pedestrian_Request(void)
+{
+    TimingConfig       cfg;
+    PedestrianCrossing ped;
+    uint32_t pressed     = 1000U + DEBOUNCE_MS;
+    uint32_t carsOrange  = 0U;
+    uint32_t carsRed     = 0U;
+    uint32_t walkStart   = 0U;
+    uint32_t walkEnd     = 0U;
+    uint32_t carsGreen   = 0U;
+    bool     safe        = true;
+
+    Config_SetDefaults(&cfg);
+    Pedestrian_Init(&ped, PL1_SW, 0U);
+
+    for (uint32_t t = 0U; t < 15000U; t += CONTROL_STEP_MS)
+    {
+        Step_Pedestrian(&ped, &cfg, (t >= 1000U && t < 1100U), true, t);
+
+        uint32_t lights = Pedestrian_GetLights(&ped);
+        char     cars   = Colour(lights, TL1_RED, TL1_YELLOW, TL1_GREEN);
+        bool     walk   = (lights & PL1_GREEN) != 0U;
+
+        /* Record when each phase starts */
+        if (carsOrange == 0U && cars == COLOUR_YELLOW)         carsOrange = t;
+        if (carsRed    == 0U && cars == COLOUR_RED)            carsRed    = t;
+        if (walkStart  == 0U && walk)                          walkStart  = t;
+        if (walkStart  != 0U && walkEnd == 0U && !walk)        walkEnd    = t;
+        if (walkEnd    != 0U && carsGreen == 0U && cars == COLOUR_GREEN) carsGreen = t;
+
+        /* The pedestrian light is never green while cars may drive */
+        if (walk && cars != COLOUR_RED)
+        {
+            safe = false;
+        }
+    }
+
+    CHECK("cars red pedestrianDelay after the press (R1.3)",
+          carsRed == pressed + cfg.pedestrianDelay);
+    CHECK("cars orange for orangeDelay before red (R1.6)",
+          carsRed - carsOrange == cfg.orangeDelay);
+    CHECK("pedestrian green as soon as the cars are red",
+          walkStart == carsRed);
+    CHECK("pedestrian green for walkingDelay (R1.4)",
+          walkEnd - walkStart == cfg.walkingDelay);
+    CHECK("cars orange for orangeDelay before green again (R1.6)",
+          carsGreen - walkEnd == cfg.orangeDelay);
+    CHECK("pedestrian never green while cars are green or orange (R1.5)",
+          safe);
+    CHECK("request finished at the end", !Pedestrian_IsActive(&ped));
+}
+
+/**
+ * @brief  The indicator toggles every toggleFreq ms until the crossing is
+ *         green, then turns off (R1.2).
+ */
+void Test_Pedestrian_Indicator(void)
+{
+    TimingConfig       cfg;
+    PedestrianCrossing ped;
+    uint32_t pressed = 1000U + DEBOUNCE_MS;
+    bool     onAtPress    = false;
+    bool     offAfterOne  = true;
+    bool     onAfterTwo   = false;
+    bool     offWhileWalk = true;
+
+    Config_SetDefaults(&cfg);
+    Pedestrian_Init(&ped, PL1_SW, 0U);
+
+    for (uint32_t t = 0U; t < 10000U; t += CONTROL_STEP_MS)
+    {
+        Step_Pedestrian(&ped, &cfg, (t >= 1000U && t < 1100U), true, t);
+
+        uint32_t lights = Pedestrian_GetLights(&ped);
+        bool     blue   = (lights & PL1_BLUE) != 0U;
+
+        if (t == pressed)                        onAtPress   = blue;
+        if (t == pressed + cfg.toggleFreq)       offAfterOne = !blue;
+        if (t == pressed + 2U * cfg.toggleFreq)  onAfterTwo  = blue;
+        if ((lights & PL1_GREEN) != 0U && blue)  offWhileWalk = false;
+    }
+
+    CHECK("indicator on when the press is accepted (R1.2)",    onAtPress);
+    CHECK("indicator off after one toggleFreq (R1.2)",         offAfterOne);
+    CHECK("indicator on again after two toggleFreq (R1.2)",    onAfterTwo);
+    CHECK("indicator off while the pedestrian light is green", offWhileWalk);
+}
+
+/**
+ * @brief  A press during a running cycle is ignored: one press, one walk.
+ */
+void Test_Pedestrian_IgnoresPressDuringCycle(void)
+{
+    TimingConfig       cfg;
+    PedestrianCrossing ped;
+    uint32_t walks    = 0U;
+    bool     lastWalk = false;
+
+    Config_SetDefaults(&cfg);
+    Pedestrian_Init(&ped, PL1_SW, 0U);
+
+    for (uint32_t t = 0U; t < 20000U; t += CONTROL_STEP_MS)
+    {
+        /* First press at 1000 ms, second press during the walk at 5000 ms */
+        bool button = (t >= 1000U && t < 1100U) || (t >= 5000U && t < 5100U);
+
+        Step_Pedestrian(&ped, &cfg, button, true, t);
+
+        bool walk = Pedestrian_IsWalking(&ped);
+        if (walk && !lastWalk)
+        {
+            walks++;
+        }
+        lastWalk = walk;
+    }
+
+    CHECK("press during the walk gives no second walk", walks == 1U);
+}
+
+/**
+ * @brief  The walk phase waits until the crossing cars are stopped
+ *         (Task 3 coordination).
+ */
+void Test_Pedestrian_WaitsForCars(void)
+{
+    TimingConfig       cfg;
+    PedestrianCrossing ped;
+    bool walkedEarly = false;
+    bool walking     = false;
+
+    Config_SetDefaults(&cfg);
+    Pedestrian_Init(&ped, PL1_SW, 0U);
+
+    for (uint32_t t = 0U; t < 8000U; t += CONTROL_STEP_MS)
+    {
+        /* Cars are only reported stopped from 6000 ms */
+        bool carsStopped = (t >= 6000U);
+
+        Step_Pedestrian(&ped, &cfg, (t >= 1000U && t < 1100U), carsStopped, t);
+
+        if (!carsStopped && Pedestrian_IsWalking(&ped))
+        {
+            walkedEarly = true;
+        }
+        if (t == 6000U)
+        {
+            walking = Pedestrian_IsWalking(&ped);
+        }
+    }
+
+    CHECK("no walk while the cars are not stopped",   !walkedEarly);
+    CHECK("walk starts as soon as the cars are stopped", walking);
+
+    /* NeedsStop asks the cars to stop pedestrianDelay - orangeDelay after the press */
+    Pedestrian_Init(&ped, PL1_SW, 0U);
+    for (uint32_t t = 0U; t <= 2020U; t += CONTROL_STEP_MS)
+    {
+        Step_Pedestrian(&ped, &cfg, (t >= 1000U && t < 1100U), false, t);
+        if (t == 2010U)
+        {
+            CHECK("cars not asked to stop 10 ms early", !Pedestrian_NeedsStop(&ped, &cfg, t));
+        }
+    }
+    CHECK("cars asked to stop pedestrianDelay - orangeDelay after the press",
+          Pedestrian_NeedsStop(&ped, &cfg, 2020U));
+}
+
+/**
+ * @brief  A crossing set up as PL2 uses the PL2 lights and the horizontal
+ *         car lights.
+ */
+void Test_Pedestrian_SecondCrossing(void)
+{
+    PedestrianCrossing ped;
+    uint32_t lights;
+
+    Pedestrian_Init(&ped, PL2_SW, 0U);
+    lights = Pedestrian_GetLights(&ped);
+
+    CHECK("PL2 pedestrian light red",       (lights & PL2_RED) != 0U);
+    CHECK("horizontal car lights green",
+          (lights & (TL2_GREEN | TL4_GREEN)) == (TL2_GREEN | TL4_GREEN));
+    CHECK("PL1 and vertical lights untouched",
+          (lights & (PL1_RED | PL1_GREEN | TL1_GREEN | TL3_GREEN)) == 0U);
+    CHECK("walk lights hold only PL2 bits",
+          Pedestrian_GetWalkLights(&ped) == PL2_RED);
+}
+
+/**
+ * @brief  Remaining times for the display bars P and W (R4.2).
+ */
+void Test_Pedestrian_Remaining(void)
+{
+    TimingConfig       cfg;
+    PedestrianCrossing ped;
+    uint32_t pressed = 1000U + DEBOUNCE_MS;
+
+    Config_SetDefaults(&cfg);
+    Pedestrian_Init(&ped, PL1_SW, 0U);
+
+    CHECK("no request: P bar empty", Pedestrian_RemainingRequest(&ped, &cfg, 0U) == 0U);
+
+    for (uint32_t t = 0U; t <= pressed + cfg.pedestrianDelay + 1000U; t += CONTROL_STEP_MS)
+    {
+        Step_Pedestrian(&ped, &cfg, (t >= 1000U && t < 1100U), true, t);
+
+        if (t == pressed + 500U)
+        {
+            CHECK("P bar counts down pedestrianDelay",
+                  Pedestrian_RemainingRequest(&ped, &cfg, t) == cfg.pedestrianDelay - 500U);
+            CHECK("W bar empty before the walk",
+                  Pedestrian_RemainingWalk(&ped, &cfg, t) == 0U);
+        }
+    }
+
+    CHECK("W bar counts down walkingDelay",
+          Pedestrian_RemainingWalk(&ped, &cfg, pressed + cfg.pedestrianDelay + 1000U)
+          == cfg.walkingDelay - 1000U);
+}
+
+/* --- Car crossing (Task 2) -------------------------------------------------*/
+
+/**
+ * @brief  At initialization the vertical lane is green and the horizontal
+ *         lane red (R2.8).
+ */
+void Test_CarCrossing_Init(void)
+{
+    CarCrossing car;
+    uint32_t    lights;
+
+    CarCrossing_Init(&car, 0U);
+    lights = CarCrossing_GetLights(&car);
+
+    CHECK("vertical green (R2.8)",   Colour(lights, TL1_RED, TL1_YELLOW, TL1_GREEN) == COLOUR_GREEN &&
+                                     Colour(lights, TL3_RED, TL3_YELLOW, TL3_GREEN) == COLOUR_GREEN);
+    CHECK("horizontal red (R2.8)",   Colour(lights, TL2_RED, TL2_YELLOW, TL2_GREEN) == COLOUR_RED &&
+                                     Colour(lights, TL4_RED, TL4_YELLOW, TL4_GREEN) == COLOUR_RED);
+    CHECK("horizontal road counts as stopped", CarCrossing_IsHorizontalStopped(&car));
+    CHECK("vertical road does not",           !CarCrossing_IsVerticalStopped(&car));
+}
+
+/**
+ * @brief  With no cars, the green direction changes every greenDelay, always
+ *         through orange (R2.3, R2.4).
+ */
+void Test_CarCrossing_NoCars(void)
+{
+    TimingConfig cfg;
+    CarCrossing  car;
+    uint32_t vOrange = 0U;
+    uint32_t hOrange = 0U;
+    uint32_t hGreen  = 0U;
+    uint32_t hOff    = 0U;
+
+    Config_SetDefaults(&cfg);
+    CarCrossing_Init(&car, 0U);
+
+    for (uint32_t t = 0U; t < 20000U; t += CONTROL_STEP_MS)
+    {
+        Step_Car(&car, &cfg, false, false, t);
+
+        uint32_t lights = CarCrossing_GetLights(&car);
+        char     v      = Colour(lights, TL1_RED, TL1_YELLOW, TL1_GREEN);
+        char     h      = Colour(lights, TL2_RED, TL2_YELLOW, TL2_GREEN);
+
+        if (vOrange == 0U && v == COLOUR_YELLOW)                 vOrange = t;
+        if (hOrange == 0U && h == COLOUR_YELLOW)                 hOrange = t;
+        if (hGreen  == 0U && h == COLOUR_GREEN)                  hGreen  = t;
+        if (hGreen  != 0U && hOff == 0U && h != COLOUR_GREEN)    hOff    = t;
+    }
+
+    CHECK("vertical green lasts greenDelay (R2.4)",       vOrange == cfg.greenDelay);
+    CHECK("vertical orange lasts orangeDelay (R2.3)",     hOrange - vOrange == cfg.orangeDelay);
+    CHECK("horizontal red to orange to green (R2.3)",     hGreen - hOrange == cfg.orangeDelay);
+    CHECK("horizontal green lasts greenDelay (R2.4)",     hOff - hGreen == cfg.greenDelay);
+}
+
+/**
+ * @brief  Green stays green while cars drive and nobody waits at red (R2.5).
+ */
+void Test_CarCrossing_StaysGreen(void)
+{
+    TimingConfig cfg;
+    CarCrossing  car;
+    bool         alwaysGreen = true;
+
+    Config_SetDefaults(&cfg);
+    CarCrossing_Init(&car, 0U);
+
+    for (uint32_t t = 0U; t < 30000U; t += CONTROL_STEP_MS)
+    {
+        Step_Car(&car, &cfg, true, false, t);
+
+        if (Colour(CarCrossing_GetLights(&car), TL1_RED, TL1_YELLOW, TL1_GREEN) != COLOUR_GREEN)
+        {
+            alwaysGreen = false;
+        }
+    }
+
+    CHECK("vertical stays green for 30 s with only vertical cars (R2.5)", alwaysGreen);
+}
+
+/**
+ * @brief  A car at red with no cars on green gets green straight away
+ *         (R2.7), going through orange (R2.3).
+ */
+void Test_CarCrossing_Immediate(void)
+{
+    TimingConfig cfg;
+    CarCrossing  car;
+    uint32_t arrived = 1000U + DEBOUNCE_MS;
+    uint32_t vOrange = 0U;
+    uint32_t hGreen  = 0U;
+
+    Config_SetDefaults(&cfg);
+    CarCrossing_Init(&car, 0U);
+
+    for (uint32_t t = 0U; t < 8000U; t += CONTROL_STEP_MS)
+    {
+        Step_Car(&car, &cfg, false, (t >= 1000U), t);
+
+        uint32_t lights = CarCrossing_GetLights(&car);
+
+        if (vOrange == 0U && Colour(lights, TL1_RED, TL1_YELLOW, TL1_GREEN) == COLOUR_YELLOW) vOrange = t;
+        if (hGreen  == 0U && Colour(lights, TL2_RED, TL2_YELLOW, TL2_GREEN) == COLOUR_GREEN)  hGreen  = t;
+    }
+
+    CHECK("change starts when the car arrives (R2.7)",  vOrange == arrived);
+    CHECK("green after the two orange phases (R2.3)",   hGreen == arrived + 2U * cfg.orangeDelay);
+}
+
+/**
+ * @brief  A car at red while cars drive on green gets green redDelayMax
+ *         after it arrived (R2.6).
+ */
+void Test_CarCrossing_MaxWait(void)
+{
+    TimingConfig cfg;
+    CarCrossing  car;
+    uint32_t arrived = 1000U + DEBOUNCE_MS;
+    uint32_t hGreen  = 0U;
+
+    Config_SetDefaults(&cfg);
+    CarCrossing_Init(&car, 0U);
+
+    for (uint32_t t = 0U; t < 15000U; t += CONTROL_STEP_MS)
+    {
+        Step_Car(&car, &cfg, true, (t >= 1000U), t);
+
+        if (hGreen == 0U &&
+            Colour(CarCrossing_GetLights(&car), TL2_RED, TL2_YELLOW, TL2_GREEN) == COLOUR_GREEN)
+        {
+            hGreen = t;
+        }
+    }
+
+    CHECK("waiting car green exactly redDelayMax after arriving (R2.6)",
+          hGreen == arrived + cfg.redDelayMax);
+}
+
+/**
+ * @brief  With cars coming and going on both roads for a minute, the two
+ *         roads are never allowed to drive at the same time (R2.1, R2.2).
+ */
+void Test_CarCrossing_Safety(void)
+{
+    TimingConfig cfg;
+    CarCrossing  car;
+    bool         safe = true;
+
+    Config_SetDefaults(&cfg);
+    CarCrossing_Init(&car, 0U);
+
+    for (uint32_t t = 0U; t < 60000U; t += CONTROL_STEP_MS)
+    {
+        /* Cars arrive and leave at unrelated rates on the two roads */
+        bool vertical   = ((t / 3700U) % 2U) == 1U;
+        bool horizontal = ((t / 5300U) % 2U) == 1U;
+
+        Step_Car(&car, &cfg, vertical, horizontal, t);
+
+        uint32_t lights = CarCrossing_GetLights(&car);
+        if (Colour(lights, TL1_RED, TL1_YELLOW, TL1_GREEN) != COLOUR_RED &&
+            Colour(lights, TL2_RED, TL2_YELLOW, TL2_GREEN) != COLOUR_RED)
+        {
+            safe = false;
+        }
+    }
+
+    CHECK("vertical and horizontal never both green or orange (R2.1, R2.2)", safe);
+}
+
+/**
+ * @brief  Remaining times for the display bars G and R (R4.2).
+ */
+void Test_CarCrossing_Remaining(void)
+{
+    TimingConfig cfg;
+    CarCrossing  car;
+    uint32_t arrived = 1000U + DEBOUNCE_MS;
+
+    Config_SetDefaults(&cfg);
+
+    /* No cars: the vertical green counts down greenDelay */
+    CarCrossing_Init(&car, 0U);
+    for (uint32_t t = 0U; t <= 1000U; t += CONTROL_STEP_MS)
+    {
+        Step_Car(&car, &cfg, false, false, t);
+    }
+    CHECK("G1 counts down greenDelay when no cars",
+          CarCrossing_RemainingGreen(&car, &cfg, 1000U, true) == cfg.greenDelay - 1000U);
+    CHECK("G2 empty while horizontal is red",
+          CarCrossing_RemainingGreen(&car, &cfg, 1000U, false) == 0U);
+
+    /* A horizontal car waits for busy vertical traffic: R2 counts down redDelayMax */
+    CarCrossing_Init(&car, 0U);
+    for (uint32_t t = 0U; t <= arrived + 2000U; t += CONTROL_STEP_MS)
+    {
+        Step_Car(&car, &cfg, true, (t >= 1000U), t);
+    }
+    CHECK("R2 counts down redDelayMax while waiting",
+          CarCrossing_RemainingRed(&car, &cfg, arrived + 2000U, false) == cfg.redDelayMax - 2000U);
+    CHECK("R1 empty while vertical is green",
+          CarCrossing_RemainingRed(&car, &cfg, arrived + 2000U, true) == 0U);
+    CHECK("G1 empty while cars are driving",
+          CarCrossing_RemainingGreen(&car, &cfg, arrived + 2000U, true) == 0U);
+}
+
+/* --- Complete crossing (Task 3) --------------------------------------------*/
+
+/**
+ * @brief  One minute of scripted traffic on the complete crossing, checked
+ *         at every step (R1.3, R1.5, R2.2, R3.3).
+ *
+ * PL1 is pressed while the vertical road is green, PL2 while PL1 is still
+ * being served, then cars arrive on both roads and PL2 is pressed again.
+ */
+void Test_Crossing_Safety(void)
+{
+    TimingConfig    cfg;
+    TrafficCrossing x;
+    CrossingInputs  in = {0};
+    bool     safe     = true;
+    bool     oneWalk  = true;
+    bool     p1Walked = false;
+    bool     p2Walked = false;
+    uint32_t p1RedAt  = 0U;
+
+    Config_SetDefaults(&cfg);
+    Crossing_Init(&x, 0U);
+
+    for (uint32_t t = 0U; t < 60000U; t += CONTROL_STEP_MS)
+    {
+        in.ped[0] = (t >= 1000U && t < 1100U);
+        in.ped[1] = (t >= 2000U && t < 2100U) || (t >= 30000U && t < 30100U);
+        in.car[0] = (t >= 15000U && t < 40000U);
+        in.car[1] = (t >= 20000U && t < 50000U);
+
+        Crossing_Update(&x, &in, &cfg, t);
+
+        uint32_t lights = Crossing_GetLights(&x);
+        bool     vRed   = ((lights & TL1_RED) != 0U) && ((lights & TL3_RED) != 0U);
+        bool     hRed   = ((lights & TL2_RED) != 0U) && ((lights & TL4_RED) != 0U);
+        bool     walk1  = (lights & PL1_GREEN) != 0U;
+        bool     walk2  = (lights & PL2_GREEN) != 0U;
+
+        if ((walk1 && !vRed) || (walk2 && !hRed) || (!vRed && !hRed))
+        {
+            safe = false;
+        }
+        if (walk1 && walk2)
+        {
+            oneWalk = false;
+        }
+        p1Walked = p1Walked || walk1;
+        p2Walked = p2Walked || walk2;
+        if (p1RedAt == 0U && t > 1000U && vRed)
+        {
+            p1RedAt = t;
+        }
+    }
+
+    CHECK("pedestrian green only on a red road, roads never both moving (R1.5, R2.2)", safe);
+    CHECK("only one pedestrian crossing green at a time (R3.3)", oneWalk);
+    CHECK("PL1 request is served", p1Walked);
+    CHECK("PL2 requests are served", p2Walked);
+    CHECK("vertical road red pedestrianDelay after the PL1 press (R1.3)",
+          p1RedAt == 1000U + DEBOUNCE_MS + cfg.pedestrianDelay);
+}
+
+/**
+ * @brief  Crossing_GetRemaining fills the eight display bars in the order
+ *         P1 W1 P2 W2 G1 R1 G2 R2 (R4.2).
+ */
+void Test_Crossing_Remaining(void)
+{
+    TimingConfig    cfg;
+    TrafficCrossing x;
+    CrossingInputs  in = {0};
+    uint32_t        remaining[8];
+    uint32_t        pressed = 1000U + DEBOUNCE_MS;
+
+    Config_SetDefaults(&cfg);
+    Crossing_Init(&x, 0U);
+
+    for (uint32_t t = 0U; t <= pressed + 500U; t += CONTROL_STEP_MS)
+    {
+        in.ped[0] = (t >= 1000U && t < 1100U);
+        Crossing_Update(&x, &in, &cfg, t);
+    }
+    Crossing_GetRemaining(&x, &cfg, pressed + 500U, remaining);
+
+    CHECK("P1 counts down after the PL1 press", remaining[0] == cfg.pedestrianDelay - 500U);
+    CHECK("W1 empty before the walk",           remaining[1] == 0U);
+    CHECK("P2 and W2 empty without a PL2 press", remaining[2] == 0U && remaining[3] == 0U);
+    CHECK("G1 counts down while vertical is idle green",
+          remaining[4] == cfg.greenDelay - (pressed + 500U));
+    CHECK("R1, G2 and R2 empty", remaining[5] == 0U && remaining[6] == 0U && remaining[7] == 0U);
+}
 
 /* Private functions ---------------------------------------------------------*/
 
@@ -56,330 +902,51 @@ static bool ValueInRange(uint32_t value)
 }
 
 /**
- * @brief  Config_SetDefaults gives usable, consistent values.
- */
-static void Test_ConfigSetDefaults(void)
-{
-    TimingConfig cfg = {0};
-    Config_SetDefaults(&cfg);
-
-    CHECK("toggleFreq is 1..65535 ms",      ValueInRange(cfg.toggleFreq));
-    CHECK("pedestrianDelay is 1..65535 ms", ValueInRange(cfg.pedestrianDelay));
-    CHECK("walkingDelay is 1..65535 ms",    ValueInRange(cfg.walkingDelay));
-    CHECK("orangeDelay is 1..65535 ms",     ValueInRange(cfg.orangeDelay));
-    CHECK("greenDelay is 1..65535 ms",      ValueInRange(cfg.greenDelay));
-    CHECK("redDelayMax is 1..65535 ms",     ValueInRange(cfg.redDelayMax));
-
-    CHECK("orange phase fits inside pedestrianDelay (R1.3, R1.6)",
-          cfg.orangeDelay < cfg.pedestrianDelay);
-    CHECK("indicator toggles before crossing turns green (R1.2)",
-          cfg.toggleFreq < cfg.pedestrianDelay);
-
-    Config_SetDefaults(NULL);
-    CHECK("NULL config pointer returns safely", true);  /* reaching this line is the pass */
-}
-
-/**
- * @brief  Timer_Elapsed at the boundary, with zero duration and across the tick wrap.
- */
-static void Test_TimerElapsed(void)
-{
-    CHECK("true exactly at duration",
-          Timer_Elapsed(1000U, 3000U, 2000U) == true);
-    CHECK("false 1 ms before duration",
-          Timer_Elapsed(1000U, 2999U, 2000U) == false);
-    CHECK("zero duration is elapsed immediately",
-          Timer_Elapsed(1000U, 1000U, 0U) == true);
-    CHECK("elapsed across tick wrap (272 ms of 200 ms)",
-          Timer_Elapsed(0xFFFFFF00U, 0x10U, 200U) == true);
-    CHECK("not elapsed across tick wrap (272 ms of 300 ms)",
-          Timer_Elapsed(0xFFFFFF00U, 0x10U, 300U) == false);
-}
-
-/**
- * @brief  Debounce: accept at exactly DEBOUNCE_MS, ignore bounce, one press = one event.
- */
-static void Test_Debounce(void)
-{
-    Debounce db;
-
-    Debounce_Init(&db, false, 100U);
-    CHECK("starts in the initial state",
-          Debounce_Update(&db, false, 100U) == false);
-    CHECK("no press reported at start",
-          Debounce_Pressed(&db) == false);
-
-    CHECK("press not accepted immediately",
-          Debounce_Update(&db, true, 200U) == false);
-    CHECK("press not accepted at 19 ms",
-          Debounce_Update(&db, true, 219U) == false);
-    CHECK("press accepted at exactly 20 ms",
-          Debounce_Update(&db, true, 220U) == true);
-    CHECK("accepted press is reported once",
-          Debounce_Pressed(&db) == true);
-
-    CHECK("held button stays pressed",
-          Debounce_Update(&db, true, 230U) == true);
-    CHECK("held button gives no second press",
-          Debounce_Pressed(&db) == false);
-
-    Debounce_Update(&db, false, 300U);
-    CHECK("release accepted after 20 ms",
-          Debounce_Update(&db, false, 320U) == false);
-    CHECK("release is not reported as a press",
-          Debounce_Pressed(&db) == false);
-
-    CHECK("glitch start not accepted",
-          Debounce_Update(&db, true, 400U) == false);
-    CHECK("15 ms glitch not accepted",
-          Debounce_Update(&db, true, 415U) == false);
-    CHECK("glitch end leaves state released",
-          Debounce_Update(&db, false, 416U) == false);
-    CHECK("glitch gives no press",
-          Debounce_Pressed(&db) == false);
-
-    Debounce_Update(&db, true,  500U);
-    Debounce_Update(&db, false, 505U);
-    Debounce_Update(&db, true,  510U);
-    CHECK("bounce restarts timer: not accepted 15 ms after last change",
-          Debounce_Update(&db, true, 525U) == false);
-    CHECK("bounce restarts timer: accepted 20 ms after last change",
-          Debounce_Update(&db, true, 530U) == true);
-
-    Debounce_Init(&db, false, 0xFFFFFFF0U);
-    Debounce_Update(&db, true, 0xFFFFFFF0U);
-    CHECK("press accepted across tick wrap",
-          Debounce_Update(&db, true, 0x00000004U) == true);
-
-    CHECK("NULL filter reports no press",
-          Debounce_Pressed(NULL) == false);
-}
-
-/**
- * @brief  Timer_Remaining counts down to 0 and survives the tick wrap.
- */
-static void Test_TimerRemaining(void)
-{
-    CHECK("full time left at the start",
-          Timer_Remaining(1000U, 1000U, 2000U) == 2000U);
-    CHECK("half time left halfway",
-          Timer_Remaining(1000U, 2000U, 2000U) == 1000U);
-    CHECK("0 left exactly at the end",
-          Timer_Remaining(1000U, 3000U, 2000U) == 0U);
-    CHECK("0 left after the end",
-          Timer_Remaining(1000U, 9000U, 2000U) == 0U);
-    CHECK("correct across the tick wrap (272 ms of 300 ms)",
-          Timer_Remaining(0xFFFFFF00U, 0x10U, 300U) == 28U);
-}
-
-/**
- * @brief  Brightness is proportional to the potentiometer (R4.1).
- */
-static void Test_Brightness(void)
-{
-    CHECK("pot at 0 gives LEDs off",
-          Brightness_FromAdc(0U) == 0U);
-    CHECK("pot at maximum gives full brightness",
-          Brightness_FromAdc(ADC_MAX) == LED_PWM_FULL);
-    CHECK("pot halfway gives half brightness",
-          Brightness_FromAdc(2048U) == 500U);
-    CHECK("reading above maximum is clamped to full",
-          Brightness_FromAdc(5000U) == LED_PWM_FULL);
-}
-
-/**
- * @brief  Display bars shrink in proportion to the time left (R4.2).
- */
-static void Test_DisplayBarHeight(void)
-{
-    CHECK("full time gives a full bar",
-          Display_BarHeight(3000U, 3000U, 52U) == 52U);
-    CHECK("half time gives a half bar",
-          Display_BarHeight(1500U, 3000U, 52U) == 26U);
-    CHECK("no time left gives an empty bar",
-          Display_BarHeight(0U, 3000U, 52U) == 0U);
-    CHECK("zero total gives an empty bar",
-          Display_BarHeight(100U, 0U, 52U) == 0U);
-}
-
-/**
- * @brief  Task 3 safety: one minute of scripted traffic, checked every 10 ms.
+ * @brief  Colour shown by one traffic light in an LED pattern.
  *
- * PL1 is pressed while the vertical road is green, PL2 while PL1 is
- * still being served, then cars arrive on both roads and PL2 is pressed
- * again. At every step the lights are checked against the safety rules;
- * the checks below report whether any step broke them.
+ * @param  lights  LED pattern.
+ * @param  red     Mask of the light's red LED.
+ * @param  yellow  Mask of the light's yellow LED.
+ * @param  green   Mask of the light's green LED.
+ * @return COLOUR_GREEN, COLOUR_YELLOW, COLOUR_RED or COLOUR_OFF.
  */
-static void Test_CrossingSafety(void)
+static char Colour(uint32_t lights, uint32_t red, uint32_t yellow, uint32_t green)
 {
-    TimingConfig    cfg;
-    TrafficCrossing x;
-    CrossingInputs  in = {0};
-    bool     safe      = true;
-    bool     oneWalk   = true;
-    bool     p1Walked  = false;
-    bool     p2Walked  = false;
-    uint32_t p1RedAt   = 0U;
-
-    Config_SetDefaults(&cfg);
-    Crossing_Init(&x, 0U);
-
-    for (uint32_t t = 0U; t < 60000U; t += CONTROL_STEP_MS) {
-        in.ped[0] = (t >= 1000U && t < 1100U);
-        in.ped[1] = (t >= 2000U && t < 2100U) || (t >= 30000U && t < 30100U);
-        in.car[0] = (t >= 15000U && t < 40000U);
-        in.car[1] = (t >= 20000U && t < 50000U);
-
-        Crossing_Update(&x, &in, &cfg, t);
-
-        uint32_t l    = Crossing_GetLights(&x);
-        bool     vRed = ((l & TL1_RED) != 0U) && ((l & TL3_RED) != 0U);
-        bool     hRed = ((l & TL2_RED) != 0U) && ((l & TL4_RED) != 0U);
-        bool     w1   = (l & PL1_GREEN) != 0U;
-        bool     w2   = (l & PL2_GREEN) != 0U;
-
-        if ((w1 && !vRed) || (w2 && !hRed) || (!vRed && !hRed)) {
-            safe = false;
-        }
-        if (w1 && w2) {
-            oneWalk = false;
-        }
-        p1Walked = p1Walked || w1;
-        p2Walked = p2Walked || w2;
-        if (p1RedAt == 0U && t > 1000U && vRed) {
-            p1RedAt = t;
-        }
+    if ((lights & green) != 0U)
+    {
+        return COLOUR_GREEN;
     }
-
-    CHECK("pedestrian green only on a red road, roads never both moving (R1.5, R2.2)", safe);
-    CHECK("only one pedestrian crossing green at a time (R3.3)", oneWalk);
-    CHECK("PL1 request is served", p1Walked);
-    CHECK("PL2 requests are served", p2Walked);
-    CHECK("vertical road red pedestrianDelay after the accepted PL1 press (R1.3)",
-          p1RedAt == 1000U + DEBOUNCE_MS + cfg.pedestrianDelay);
+    if ((lights & yellow) != 0U)
+    {
+        return COLOUR_YELLOW;
+    }
+    if ((lights & red) != 0U)
+    {
+        return COLOUR_RED;
+    }
+    return COLOUR_OFF;
 }
 
 /**
- * @brief  Josef: Config_SetDefaults sets the agreed default values.
+ * @brief  One control step of a pedestrian crossing, as in the Task 1 loop.
  */
-static void Test_JosefConfigDefaults(void)
+static void Step_Pedestrian(PedestrianCrossing *ped, const TimingConfig *cfg,
+                            bool button, bool carsStopped, uint32_t now)
 {
-    TimingConfig cfg = {0};
-    Config_SetDefaults(&cfg);
-
-    CHECK("toggleFreq default is 500 ms",       cfg.toggleFreq      == 500U);
-    CHECK("pedestrianDelay default is 3000 ms", cfg.pedestrianDelay == 3000U);
-    CHECK("walkingDelay default is 5000 ms",    cfg.walkingDelay    == 5000U);
-    CHECK("orangeDelay default is 2000 ms",     cfg.orangeDelay     == 2000U);
-    CHECK("greenDelay default is 6000 ms",      cfg.greenDelay      == 6000U);
-    CHECK("redDelayMax default is 10000 ms",    cfg.redDelayMax     == 10000U);
+    Pedestrian_HandleInput(ped, button, now);
+    Pedestrian_UpdateState(ped, cfg, now, carsStopped);
+    Pedestrian_UpdateIndicator(ped, cfg, now);
 }
 
 /**
- * @brief  Josef: Timer_Elapsed before, at and after the duration, and across the wrap.
+ * @brief  One control step of the car crossing, as in the Task 2 loop.
+ *
+ * @param  vertical    A car is present at TL1 (vertical road).
+ * @param  horizontal  A car is present at TL2 (horizontal road).
  */
-static void Test_JosefTimerElapsed(void)
+static void Step_Car(CarCrossing *car, const TimingConfig *cfg,
+                     bool vertical, bool horizontal, uint32_t now)
 {
-    CHECK("not elapsed halfway",               !Timer_Elapsed(100U, 150U, 100U));
-    CHECK("elapsed exactly at duration",        Timer_Elapsed(100U, 200U, 100U));
-    CHECK("elapsed after duration",             Timer_Elapsed(100U, 250U, 100U));
-    CHECK("zero duration elapsed immediately",  Timer_Elapsed(100U, 100U, 0U));
-    CHECK("elapsed across wrap (100 of 100 ms)", Timer_Elapsed(UINT32_MAX - 49U, 50U, 100U));
-    CHECK("not elapsed across wrap (99 of 100 ms)", !Timer_Elapsed(UINT32_MAX - 49U, 49U, 100U));
-}
-
-/**
- * @brief  Josef: Debounce_Init sets every field, for both starting states.
- */
-static void Test_JosefDebounceInit(void)
-{
-    Debounce db = {0};
-
-    Debounce_Init(&db, false, 100U);
-    CHECK("init released: stable false",     db.stable == false);
-    CHECK("init released: lastRaw false",    db.lastRaw == false);
-    CHECK("init released: changedAt = now",  db.changedAt == 100U);
-    CHECK("init released: no press",         db.rose == false);
-
-    Debounce_Init(&db, true, 200U);
-    CHECK("init pressed: stable true",       db.stable == true);
-    CHECK("init pressed: lastRaw true",      db.lastRaw == true);
-    CHECK("init pressed: changedAt = now",   db.changedAt == 200U);
-    CHECK("init pressed: no press event",    db.rose == false);
-
-    Debounce_Init(NULL, false, 0U);
-    CHECK("init with NULL returns safely", true);  /* reaching this line is the pass */
-}
-
-/**
- * @brief  Josef: Debounce_Update through a bounce, a press and a release.
- */
-static void Test_JosefDebounceUpdate(void)
-{
-    Debounce db;
-    Debounce_Init(&db, false, 0U);
-
-    CHECK("released at start",                   !Debounce_Update(&db, false, 0U));
-    CHECK("press at 10 ms not yet accepted",     !Debounce_Update(&db, true, 10U));
-    CHECK("bounce back at 15 ms",                !Debounce_Update(&db, false, 15U));
-    CHECK("pressed again at 20 ms",              !Debounce_Update(&db, true, 20U));
-    CHECK("1 ms before debounce time",           !Debounce_Update(&db, true, 20U + DEBOUNCE_MS - 1U));
-    CHECK("accepted at debounce time",            Debounce_Update(&db, true, 20U + DEBOUNCE_MS));
-    CHECK("release not yet accepted",             Debounce_Update(&db, false, 100U));
-    CHECK("release accepted after debounce time", !Debounce_Update(&db, false, 100U + DEBOUNCE_MS));
-    CHECK("NULL filter reads as released",       !Debounce_Update(NULL, true, 0U));
-}
-
-/**
- * @brief  Josef: Debounce_Pressed reports each accepted press once.
- */
-static void Test_JosefDebouncePressed(void)
-{
-    Debounce db;
-    Debounce_Init(&db, false, 0U);
-
-    CHECK("no press at start", !Debounce_Pressed(&db));
-
-    Debounce_Update(&db, true, 10U);
-    CHECK("press not yet accepted", !Debounce_Pressed(&db));
-
-    Debounce_Update(&db, true, 10U + DEBOUNCE_MS);
-    CHECK("press accepted", Debounce_Pressed(&db));
-
-    Debounce_Update(&db, true, 100U);
-    CHECK("held button gives no second press", !Debounce_Pressed(&db));
-
-    Debounce_Update(&db, false, 200U);
-    Debounce_Update(&db, false, 200U + DEBOUNCE_MS);
-    CHECK("release is not a press", !Debounce_Pressed(&db));
-
-    Debounce_Update(&db, true, 300U);
-    Debounce_Update(&db, true, 300U + DEBOUNCE_MS);
-    CHECK("second press accepted", Debounce_Pressed(&db));
-}
-
-/* Public functions ----------------------------------------------------------*/
-
-/**
- * @brief  Run every test suite and print a summary over UART2.
- */
-void Test_RunAll(void)
-{
-    testsRun = 0;
-    testsFailed = 0;
-
-    printf("\r\n--- Running tests ---\r\n");
-    RUN_SUITE(Test_ConfigSetDefaults);
-    RUN_SUITE(Test_TimerElapsed);
-    RUN_SUITE(Test_Debounce);
-    RUN_SUITE(Test_TimerRemaining);
-    RUN_SUITE(Test_Brightness);
-    RUN_SUITE(Test_DisplayBarHeight);
-    RUN_SUITE(Test_CrossingSafety);
-    RUN_SUITE(Test_JosefConfigDefaults);
-    RUN_SUITE(Test_JosefTimerElapsed);
-    RUN_SUITE(Test_JosefDebounceInit);
-    RUN_SUITE(Test_JosefDebounceUpdate);
-    RUN_SUITE(Test_JosefDebouncePressed);
-    printf("\r\n%d run, %d failed\r\n", testsRun, testsFailed);
+    CarCrossing_HandleInputs(car, vertical, horizontal, false, false, now);
+    CarCrossing_UpdateState(car, cfg, now);
 }
