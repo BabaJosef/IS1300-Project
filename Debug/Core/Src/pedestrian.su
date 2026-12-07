@@ -1,0 +1,5 @@
+../Core/Src/pedestrian.c:35:6:Pedestrian_Init	16	static
+../Core/Src/pedestrian.c:62:6:Pedestrian_HandleInput	24	static
+../Core/Src/pedestrian.c:93:6:Pedestrian_UpdateIndicator	24	static
+../Core/Src/pedestrian.c:127:6:Pedestrian_UpdateState	24	static
+../Core/Src/pedestrian.c:221:10:Pedestrian_GetLights	24	static

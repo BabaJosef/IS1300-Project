@@ -1,0 +1,64 @@
+/**
+ * @file    pedestrian.h
+ * @brief   State machine and logic for Task 1:
+ *          Pedestrian crossing.
+ * @author  Bryan, Josef
+ */
+
+#ifndef INC_PEDESTRIAN_H_
+#define INC_PEDESTRIAN_H_
+
+#include "hardware.h"
+
+/* Types ---------------------------------------------------------------------*/
+
+/** States of the pedestrian crossing state machine. */
+typedef enum
+{
+    PED_IDLE,
+    PED_WAITING,
+    PED_CAR_STOPPING,
+    PED_WALKING,
+    PED_CAR_STARTING
+
+} PedestrianState;
+
+/** Stores the current state and timing of the pedestrian crossing. */
+typedef struct
+{
+    PedestrianState state;
+
+    uint32_t stateStart;
+    uint32_t requestStart;
+    uint32_t lastToggle;
+
+    bool requestPending;
+    bool indicatorOn;
+
+    Debounce button;
+
+} PedestrianCrossing;
+
+/* Functions -----------------------------------------------------------------*/
+
+/* Initialization */
+void Pedestrian_Init(PedestrianCrossing *ped, uint32_t now);
+
+/* Input handling */
+void Pedestrian_HandleInput(PedestrianCrossing *ped,
+                            bool raw, uint32_t now);
+
+/* Indicator control */
+void Pedestrian_UpdateIndicator(PedestrianCrossing *ped,
+                                const TimingConfig *cfg,
+                                uint32_t now);
+
+/* State machine */
+void Pedestrian_UpdateState(PedestrianCrossing *ped,
+                            const TimingConfig *cfg,
+                            uint32_t now);
+
+/* LED output */
+uint32_t Pedestrian_GetLights(const PedestrianCrossing *ped);
+
+#endif /* INC_PEDESTRIAN_H_ */
