@@ -1,5 +1,0 @@
-../Core/Src/cars.c:46:6:CarCrossing_Init	3
-../Core/Src/cars.c:78:6:CarCrossing_HandleInputs	6
-../Core/Src/cars.c:107:6:CarCrossing_UpdateState	15
-../Core/Src/cars.c:207:10:CarCrossing_GetLights	8
-../Core/Src/cars.c:259:13:CarCrossing_ShouldSwitch	6

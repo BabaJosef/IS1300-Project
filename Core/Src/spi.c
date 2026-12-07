@@ -51,7 +51,7 @@ void MX_SPI2_Init(void)
   hspi2.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
   hspi2.Init.CRCPolynomial = 7;
   hspi2.Init.CRCLength = SPI_CRC_LENGTH_DATASIZE;
-  hspi2.Init.NSSPMode = SPI_NSS_PULSE_ENABLE;
+  hspi2.Init.NSSPMode = SPI_NSS_PULSE_DISABLE;
   if (HAL_SPI_Init(&hspi2) != HAL_OK)
   {
     Error_Handler();
@@ -85,7 +85,7 @@ void MX_SPI3_Init(void)
   hspi3.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
   hspi3.Init.CRCPolynomial = 7;
   hspi3.Init.CRCLength = SPI_CRC_LENGTH_DATASIZE;
-  hspi3.Init.NSSPMode = SPI_NSS_PULSE_ENABLE;
+  hspi3.Init.NSSPMode = SPI_NSS_PULSE_DISABLE;
   if (HAL_SPI_Init(&hspi3) != HAL_OK)
   {
     Error_Handler();
@@ -146,19 +146,19 @@ void HAL_SPI_MspInit(SPI_HandleTypeDef* spiHandle)
     PC10     ------> SPI3_SCK
     PB5     ------> SPI3_MOSI
     */
-    GPIO_InitStruct.Pin = SHCP_595_Pin;
+    GPIO_InitStruct.Pin = _595_SHCP_Pin;
     GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
     GPIO_InitStruct.Pull = GPIO_NOPULL;
     GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
     GPIO_InitStruct.Alternate = GPIO_AF6_SPI3;
-    HAL_GPIO_Init(SHCP_595_GPIO_Port, &GPIO_InitStruct);
+    HAL_GPIO_Init(_595_SHCP_GPIO_Port, &GPIO_InitStruct);
 
-    GPIO_InitStruct.Pin = DS_595_Pin;
+    GPIO_InitStruct.Pin = _595_DS_Pin;
     GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
     GPIO_InitStruct.Pull = GPIO_NOPULL;
     GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
     GPIO_InitStruct.Alternate = GPIO_AF6_SPI3;
-    HAL_GPIO_Init(DS_595_GPIO_Port, &GPIO_InitStruct);
+    HAL_GPIO_Init(_595_DS_GPIO_Port, &GPIO_InitStruct);
 
   /* USER CODE BEGIN SPI3_MspInit 1 */
 
@@ -201,9 +201,9 @@ void HAL_SPI_MspDeInit(SPI_HandleTypeDef* spiHandle)
     PC10     ------> SPI3_SCK
     PB5     ------> SPI3_MOSI
     */
-    HAL_GPIO_DeInit(SHCP_595_GPIO_Port, SHCP_595_Pin);
+    HAL_GPIO_DeInit(_595_SHCP_GPIO_Port, _595_SHCP_Pin);
 
-    HAL_GPIO_DeInit(DS_595_GPIO_Port, DS_595_Pin);
+    HAL_GPIO_DeInit(_595_DS_GPIO_Port, _595_DS_Pin);
 
   /* USER CODE BEGIN SPI3_MspDeInit 1 */
 
@@ -214,3 +214,4 @@ void HAL_SPI_MspDeInit(SPI_HandleTypeDef* spiHandle)
 /* USER CODE BEGIN 1 */
 
 /* USER CODE END 1 */
+
