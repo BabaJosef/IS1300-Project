@@ -8,10 +8,14 @@
  * no hardware. The manual hardware tests are in hwtest.c.
  *
  * Time-based tests step through time in CONTROL_STEP_MS steps, the same
- * period the control loop uses.
+ * period the control loop uses. The state machines' delay timers run on
+ * the software clock (SoftTimer_), which follows the same poll, update,
+ * apply order as the FreeRTOS timers on the target. Some tests instead
+ * fire timer expiries directly with DelayTimer_Expire(), as the RTOS
+ * timer callback does.
  *
  * @author  Bryan, Josef
- * @date    2026-12-07
+ * @date    2026-12-08
  */
 
 /* Includes ------------------------------------------------------------------*/
@@ -19,6 +23,7 @@
 #include <stdint.h>
 #include "test.h"
 #include "hardware.h"
+#include "delay_timer.h"
 #include "pedestrian.h"
 #include "cars.h"
 #include "crossing.h"
@@ -76,6 +81,8 @@ static void Step_Pedestrian(PedestrianCrossing *ped, const TimingConfig *cfg,
                             bool button, bool carsStopped, uint32_t now);
 static void Step_Car(CarCrossing *car, const TimingConfig *cfg,
                      bool vertical, bool horizontal, uint32_t now);
+static void Step_Crossing(TrafficCrossing *x, const CrossingInputs *in,
+                          const TimingConfig *cfg, uint32_t now);
 
 /* Public functions ----------------------------------------------------------*/
 
@@ -94,6 +101,11 @@ void Test_RunAll(void)
     RUN_SUITE(Test_Timer_Elapsed);
     RUN_SUITE(Test_Timer_Remaining);
 
+    /* Delay timers */
+    RUN_SUITE(Test_DelayTimer_Requests);
+    RUN_SUITE(Test_SoftTimer_OneShot);
+    RUN_SUITE(Test_SoftTimer_Periodic);
+
     /* Debounce */
     RUN_SUITE(Test_Debounce_Init);
     RUN_SUITE(Test_Debounce_Update);
@@ -111,6 +123,7 @@ void Test_RunAll(void)
     RUN_SUITE(Test_Pedestrian_WaitsForCars);
     RUN_SUITE(Test_Pedestrian_SecondCrossing);
     RUN_SUITE(Test_Pedestrian_Remaining);
+    RUN_SUITE(Test_Pedestrian_TimerEvents);
 
     /* Car crossing (Task 2) */
     RUN_SUITE(Test_CarCrossing_Init);
@@ -120,10 +133,12 @@ void Test_RunAll(void)
     RUN_SUITE(Test_CarCrossing_MaxWait);
     RUN_SUITE(Test_CarCrossing_Safety);
     RUN_SUITE(Test_CarCrossing_Remaining);
+    RUN_SUITE(Test_CarCrossing_TimerEvents);
 
     /* Complete crossing (Task 3) */
     RUN_SUITE(Test_Crossing_Safety);
     RUN_SUITE(Test_Crossing_Remaining);
+    RUN_SUITE(Test_Crossing_Timers);
 
     printf("\r\n%d run, %d failed\r\n", testsRun, testsFailed);
 }
@@ -200,6 +215,109 @@ void Test_Timer_Remaining(void)
     CHECK("0 left after the end",         Timer_Remaining(1000U, 9000U, 2000U) == 0U);
     CHECK("correct across the wrap (272 of 300 ms)",
           Timer_Remaining(0xFFFFFF00U, 0x10U, 300U) == 28U);
+}
+
+/* --- Delay timers ----------------------------------------------------------*/
+
+/**
+ * @brief  Start, stop and expiry requests as the logic and the clock
+ *         owner see them.
+ */
+void Test_DelayTimer_Requests(void)
+{
+    DelayTimer t;
+
+    DelayTimer_Init(&t, false);
+    CHECK("starts idle",                   !t.startReq && !t.stopReq && !DelayTimer_Expired(&t));
+
+    DelayTimer_Start(&t, 500U);
+    CHECK("start asks the clock owner",    t.startReq && t.duration == 500U);
+    CHECK("not expired after a start",     !DelayTimer_Expired(&t));
+
+    DelayTimer_Expire(&t);
+    CHECK("expiry is reported",            DelayTimer_Expired(&t));
+    CHECK("expiry stays until restarted",  DelayTimer_Expired(&t));
+
+    DelayTimer_Start(&t, 500U);
+    CHECK("restart clears the expiry",     !DelayTimer_Expired(&t));
+
+    DelayTimer_Expire(&t);
+    DelayTimer_Stop(&t);
+    CHECK("stop asks the clock owner",     t.stopReq && !t.startReq);
+    CHECK("stop clears the expiry",        !DelayTimer_Expired(&t));
+
+    DelayTimer_Start(&t, 0U);
+    CHECK("zero delay expires at once",    DelayTimer_Expired(&t) && !t.startReq);
+
+    DelayTimer_Init(&t, true);
+    DelayTimer_Expire(&t);
+    CHECK("periodic expiry taken once",    DelayTimer_TakeExpired(&t));
+    CHECK("then cleared",                  !DelayTimer_TakeExpired(&t));
+}
+
+/**
+ * @brief  A one-shot timer on the software clock expires exactly after
+ *         its delay, reports the time left, and can be stopped.
+ */
+void Test_SoftTimer_OneShot(void)
+{
+    DelayTimer  t;
+    DelayTimer *timers[1] = { &t };
+
+    DelayTimer_Init(&t, false);
+    DelayTimer_Start(&t, 300U);
+    SoftTimer_Apply(timers, 1U, 1000U);
+
+    CHECK("full time left after the start", SoftTimer_Left(&t, 1000U) == 300U);
+
+    SoftTimer_Poll(timers, 1U, 1299U);
+    CHECK("not expired 1 ms early",         !DelayTimer_Expired(&t));
+    CHECK("1 ms left",                      SoftTimer_Left(&t, 1299U) == 1U);
+
+    SoftTimer_Poll(timers, 1U, 1300U);
+    CHECK("expired exactly on time",        DelayTimer_Expired(&t));
+    CHECK("nothing left once expired",      SoftTimer_Left(&t, 1300U) == 0U);
+
+    DelayTimer_Start(&t, 300U);
+    SoftTimer_Apply(timers, 1U, 2000U);
+    DelayTimer_Stop(&t);
+    SoftTimer_Apply(timers, 1U, 2100U);
+    SoftTimer_Poll(timers, 1U, 2400U);
+    CHECK("a stopped timer never expires",  !DelayTimer_Expired(&t));
+
+    DelayTimer_Start(&t, 100U);
+    SoftTimer_Apply(timers, 1U, 0xFFFFFFC0U);
+    SoftTimer_Poll(timers, 1U, 0x24U);
+    CHECK("expires across the tick wrap",   DelayTimer_Expired(&t));
+}
+
+/**
+ * @brief  A periodic timer on the software clock expires once per
+ *         period without drifting.
+ */
+void Test_SoftTimer_Periodic(void)
+{
+    DelayTimer  t;
+    DelayTimer *timers[1] = { &t };
+    uint32_t    ticks = 0U;
+
+    DelayTimer_Init(&t, true);
+    DelayTimer_Start(&t, 500U);
+    SoftTimer_Apply(timers, 1U, 0U);
+
+    /* Polled every 30 ms, which does not divide the 500 ms period:
+       the expiries must still be 500 ms apart on average */
+    for (uint32_t now = 0U; now <= 2020U; now += 30U)
+    {
+        SoftTimer_Poll(timers, 1U, now);
+        if (DelayTimer_TakeExpired(&t))
+        {
+            ticks++;
+        }
+    }
+
+    CHECK("expires every period without drift (4 by 2020 ms)", ticks == 4U);
+    CHECK("keeps running after expiring",         t.running);
 }
 
 /* --- Debounce --------------------------------------------------------------*/
@@ -530,11 +648,11 @@ void Test_Pedestrian_WaitsForCars(void)
         Step_Pedestrian(&ped, &cfg, (t >= 1000U && t < 1100U), false, t);
         if (t == 2010U)
         {
-            CHECK("cars not asked to stop 10 ms early", !Pedestrian_NeedsStop(&ped, &cfg, t));
+            CHECK("cars not asked to stop 10 ms early", !Pedestrian_NeedsStop(&ped));
         }
     }
     CHECK("cars asked to stop pedestrianDelay - orangeDelay after the press",
-          Pedestrian_NeedsStop(&ped, &cfg, 2020U));
+          Pedestrian_NeedsStop(&ped));
 }
 
 /**
@@ -570,7 +688,7 @@ void Test_Pedestrian_Remaining(void)
     Config_SetDefaults(&cfg);
     Pedestrian_Init(&ped, PL1_SW, 0U);
 
-    CHECK("no request: P bar empty", Pedestrian_RemainingRequest(&ped, &cfg, 0U) == 0U);
+    CHECK("no request: P bar empty", Pedestrian_RemainingRequest(&ped, &cfg, SoftTimer_Left, 0U) == 0U);
 
     for (uint32_t t = 0U; t <= pressed + cfg.pedestrianDelay + 1000U; t += CONTROL_STEP_MS)
     {
@@ -579,15 +697,70 @@ void Test_Pedestrian_Remaining(void)
         if (t == pressed + 500U)
         {
             CHECK("P bar counts down pedestrianDelay",
-                  Pedestrian_RemainingRequest(&ped, &cfg, t) == cfg.pedestrianDelay - 500U);
+                  Pedestrian_RemainingRequest(&ped, &cfg, SoftTimer_Left, t) == cfg.pedestrianDelay - 500U);
             CHECK("W bar empty before the walk",
-                  Pedestrian_RemainingWalk(&ped, &cfg, t) == 0U);
+                  Pedestrian_RemainingWalk(&ped, SoftTimer_Left, t) == 0U);
         }
     }
 
     CHECK("W bar counts down walkingDelay",
-          Pedestrian_RemainingWalk(&ped, &cfg, pressed + cfg.pedestrianDelay + 1000U)
+          Pedestrian_RemainingWalk(&ped, SoftTimer_Left, pressed + cfg.pedestrianDelay + 1000U)
           == cfg.walkingDelay - 1000U);
+}
+
+/**
+ * @brief  The pedestrian state machine driven by timer events only, as the
+ *         RTOS timers drive it: each state asks for the right delay and
+ *         moves on when that timer expires.
+ */
+void Test_Pedestrian_TimerEvents(void)
+{
+    TimingConfig       cfg;
+    PedestrianCrossing ped;
+
+    Config_SetDefaults(&cfg);
+    Pedestrian_Init(&ped, PL1_SW, 0U);
+
+    /* Press, accepted after the debounce time */
+    Pedestrian_HandleInput(&ped, true, 0U);
+    Pedestrian_HandleInput(&ped, true, DEBOUNCE_MS);
+    Pedestrian_UpdateState(&ped, &cfg, DEBOUNCE_MS, true);
+
+    CHECK("press starts the wait for pedestrianDelay - orangeDelay",
+          ped.state == PED_WAITING &&
+          ped.stateTimer.startReq &&
+          ped.stateTimer.duration == cfg.pedestrianDelay - cfg.orangeDelay);
+    CHECK("press starts the blink timer with toggleFreq",
+          ped.blinkTimer.startReq && ped.blinkTimer.duration == cfg.toggleFreq);
+    CHECK("cars not asked to stop before the timer expires",
+          !Pedestrian_NeedsStop(&ped));
+
+    Pedestrian_UpdateState(&ped, &cfg, 0U, true);
+    CHECK("nothing happens without an expiry", ped.state == PED_WAITING);
+
+    DelayTimer_Expire(&ped.stateTimer);
+    CHECK("cars asked to stop when it expires", Pedestrian_NeedsStop(&ped));
+    Pedestrian_UpdateState(&ped, &cfg, 0U, true);
+    CHECK("then cars orange for orangeDelay",
+          ped.state == PED_CAR_STOPPING && ped.stateTimer.duration == cfg.orangeDelay);
+
+    DelayTimer_Expire(&ped.blinkTimer);
+    Pedestrian_UpdateIndicator(&ped);
+    CHECK("blink expiry toggles the indicator off", !ped.indicatorOn);
+
+    DelayTimer_Expire(&ped.stateTimer);
+    Pedestrian_UpdateState(&ped, &cfg, 0U, false);
+    CHECK("no walk while the cars are not stopped", ped.state == PED_CAR_STOPPING);
+    Pedestrian_UpdateState(&ped, &cfg, 0U, true);
+    CHECK("walk for walkingDelay once they are",
+          ped.state == PED_WALKING && ped.stateTimer.duration == cfg.walkingDelay);
+    CHECK("walk stops the blink timer", ped.blinkTimer.stopReq);
+
+    DelayTimer_Expire(&ped.stateTimer);
+    Pedestrian_UpdateState(&ped, &cfg, 0U, true);
+    DelayTimer_Expire(&ped.stateTimer);
+    Pedestrian_UpdateState(&ped, &cfg, 0U, true);
+    CHECK("orange, then idle again", ped.state == PED_IDLE && !ped.requestPending);
 }
 
 /* --- Car crossing (Task 2) -------------------------------------------------*/
@@ -598,10 +771,12 @@ void Test_Pedestrian_Remaining(void)
  */
 void Test_CarCrossing_Init(void)
 {
-    CarCrossing car;
-    uint32_t    lights;
+    TimingConfig cfg;
+    CarCrossing  car;
+    uint32_t     lights;
 
-    CarCrossing_Init(&car, 0U);
+    Config_SetDefaults(&cfg);
+    CarCrossing_Init(&car, &cfg, 0U);
     lights = CarCrossing_GetLights(&car);
 
     CHECK("vertical green (R2.8)",   Colour(lights, TL1_RED, TL1_YELLOW, TL1_GREEN) == COLOUR_GREEN &&
@@ -610,6 +785,8 @@ void Test_CarCrossing_Init(void)
                                      Colour(lights, TL4_RED, TL4_YELLOW, TL4_GREEN) == COLOUR_RED);
     CHECK("horizontal road counts as stopped", CarCrossing_IsHorizontalStopped(&car));
     CHECK("vertical road does not",           !CarCrossing_IsVerticalStopped(&car));
+    CHECK("green timer requested for greenDelay",
+          car.stateTimer.startReq && car.stateTimer.duration == cfg.greenDelay);
 }
 
 /**
@@ -626,7 +803,7 @@ void Test_CarCrossing_NoCars(void)
     uint32_t hOff    = 0U;
 
     Config_SetDefaults(&cfg);
-    CarCrossing_Init(&car, 0U);
+    CarCrossing_Init(&car, &cfg, 0U);
 
     for (uint32_t t = 0U; t < 20000U; t += CONTROL_STEP_MS)
     {
@@ -658,7 +835,7 @@ void Test_CarCrossing_StaysGreen(void)
     bool         alwaysGreen = true;
 
     Config_SetDefaults(&cfg);
-    CarCrossing_Init(&car, 0U);
+    CarCrossing_Init(&car, &cfg, 0U);
 
     for (uint32_t t = 0U; t < 30000U; t += CONTROL_STEP_MS)
     {
@@ -686,7 +863,7 @@ void Test_CarCrossing_Immediate(void)
     uint32_t hGreen  = 0U;
 
     Config_SetDefaults(&cfg);
-    CarCrossing_Init(&car, 0U);
+    CarCrossing_Init(&car, &cfg, 0U);
 
     for (uint32_t t = 0U; t < 8000U; t += CONTROL_STEP_MS)
     {
@@ -714,7 +891,7 @@ void Test_CarCrossing_MaxWait(void)
     uint32_t hGreen  = 0U;
 
     Config_SetDefaults(&cfg);
-    CarCrossing_Init(&car, 0U);
+    CarCrossing_Init(&car, &cfg, 0U);
 
     for (uint32_t t = 0U; t < 15000U; t += CONTROL_STEP_MS)
     {
@@ -742,7 +919,7 @@ void Test_CarCrossing_Safety(void)
     bool         safe = true;
 
     Config_SetDefaults(&cfg);
-    CarCrossing_Init(&car, 0U);
+    CarCrossing_Init(&car, &cfg, 0U);
 
     for (uint32_t t = 0U; t < 60000U; t += CONTROL_STEP_MS)
     {
@@ -775,28 +952,81 @@ void Test_CarCrossing_Remaining(void)
     Config_SetDefaults(&cfg);
 
     /* No cars: the vertical green counts down greenDelay */
-    CarCrossing_Init(&car, 0U);
+    CarCrossing_Init(&car, &cfg, 0U);
     for (uint32_t t = 0U; t <= 1000U; t += CONTROL_STEP_MS)
     {
         Step_Car(&car, &cfg, false, false, t);
     }
     CHECK("G1 counts down greenDelay when no cars",
-          CarCrossing_RemainingGreen(&car, &cfg, 1000U, true) == cfg.greenDelay - 1000U);
+          CarCrossing_RemainingGreen(&car, SoftTimer_Left, 1000U, true) == cfg.greenDelay - 1000U);
     CHECK("G2 empty while horizontal is red",
-          CarCrossing_RemainingGreen(&car, &cfg, 1000U, false) == 0U);
+          CarCrossing_RemainingGreen(&car, SoftTimer_Left, 1000U, false) == 0U);
 
     /* A horizontal car waits for busy vertical traffic: R2 counts down redDelayMax */
-    CarCrossing_Init(&car, 0U);
+    CarCrossing_Init(&car, &cfg, 0U);
     for (uint32_t t = 0U; t <= arrived + 2000U; t += CONTROL_STEP_MS)
     {
         Step_Car(&car, &cfg, true, (t >= 1000U), t);
     }
     CHECK("R2 counts down redDelayMax while waiting",
-          CarCrossing_RemainingRed(&car, &cfg, arrived + 2000U, false) == cfg.redDelayMax - 2000U);
+          CarCrossing_RemainingRed(&car, &cfg, SoftTimer_Left, arrived + 2000U, false) == cfg.redDelayMax - 2000U);
     CHECK("R1 empty while vertical is green",
-          CarCrossing_RemainingRed(&car, &cfg, arrived + 2000U, true) == 0U);
+          CarCrossing_RemainingRed(&car, &cfg, SoftTimer_Left, arrived + 2000U, true) == 0U);
     CHECK("G1 empty while cars are driving",
-          CarCrossing_RemainingGreen(&car, &cfg, arrived + 2000U, true) == 0U);
+          CarCrossing_RemainingGreen(&car, SoftTimer_Left, arrived + 2000U, true) == 0U);
+}
+
+/**
+ * @brief  The car state machine driven by timer events only: orange phases
+ *         end on expiry, and the wait timer runs only while a car waits
+ *         at red for busy green traffic.
+ */
+void Test_CarCrossing_TimerEvents(void)
+{
+    TimingConfig cfg;
+    CarCrossing  car;
+
+    Config_SetDefaults(&cfg);
+    CarCrossing_Init(&car, &cfg, 0U);
+
+    /* Cars on both roads (inputs accepted after the debounce time) */
+    CarCrossing_HandleInputs(&car, true, true, false, false, 0U);
+    CarCrossing_HandleInputs(&car, true, true, false, false, DEBOUNCE_MS);
+    CarCrossing_UpdateState(&car, &cfg, DEBOUNCE_MS);
+
+    CHECK("both roads busy starts the wait timer (R2.6)",
+          car.waitingActive && car.waitTimer.startReq &&
+          car.waitTimer.duration == cfg.redDelayMax - 2U * cfg.orangeDelay);
+
+    DelayTimer_Expire(&car.stateTimer);   /* green timer runs out: no effect with cars */
+    CarCrossing_UpdateState(&car, &cfg, DEBOUNCE_MS);
+    CHECK("green expiry ignored while cars drive", car.state == CAR_VERTICAL_GREEN);
+
+    /* The waiting car leaves before its time is up */
+    CarCrossing_HandleInputs(&car, true, false, false, false, 100U);
+    CarCrossing_HandleInputs(&car, true, false, false, false, 100U + DEBOUNCE_MS);
+    CarCrossing_UpdateState(&car, &cfg, 100U + DEBOUNCE_MS);
+    CHECK("wait timer stopped when the car leaves",
+          !car.waitingActive && car.waitTimer.stopReq);
+
+    /* It comes back and waits until the timer expires */
+    CarCrossing_HandleInputs(&car, true, true, false, false, 200U);
+    CarCrossing_HandleInputs(&car, true, true, false, false, 200U + DEBOUNCE_MS);
+    CarCrossing_UpdateState(&car, &cfg, 200U + DEBOUNCE_MS);
+    DelayTimer_Expire(&car.waitTimer);
+    CarCrossing_UpdateState(&car, &cfg, 200U + DEBOUNCE_MS);
+    CHECK("wait expiry starts the switch with orangeDelay",
+          car.state == CAR_VERTICAL_STOPPING && car.stateTimer.duration == cfg.orangeDelay);
+
+    CarCrossing_UpdateState(&car, &cfg, 0U);
+    CHECK("orange holds until its timer expires", car.state == CAR_VERTICAL_STOPPING);
+
+    DelayTimer_Expire(&car.stateTimer);
+    CarCrossing_UpdateState(&car, &cfg, 0U);
+    DelayTimer_Expire(&car.stateTimer);
+    CarCrossing_UpdateState(&car, &cfg, 0U);
+    CHECK("two orange expiries give horizontal green with greenDelay",
+          car.state == CAR_HORIZONTAL_GREEN && car.stateTimer.duration == cfg.greenDelay);
 }
 
 /* --- Complete crossing (Task 3) --------------------------------------------*/
@@ -820,7 +1050,7 @@ void Test_Crossing_Safety(void)
     uint32_t p1RedAt  = 0U;
 
     Config_SetDefaults(&cfg);
-    Crossing_Init(&x, 0U);
+    Crossing_Init(&x, &cfg, 0U);
 
     for (uint32_t t = 0U; t < 60000U; t += CONTROL_STEP_MS)
     {
@@ -829,7 +1059,7 @@ void Test_Crossing_Safety(void)
         in.car[0] = (t >= 15000U && t < 40000U);
         in.car[1] = (t >= 20000U && t < 50000U);
 
-        Crossing_Update(&x, &in, &cfg, t);
+        Step_Crossing(&x, &in, &cfg, t);
 
         uint32_t lights = Crossing_GetLights(&x);
         bool     vRed   = ((lights & TL1_RED) != 0U) && ((lights & TL3_RED) != 0U);
@@ -874,14 +1104,14 @@ void Test_Crossing_Remaining(void)
     uint32_t        pressed = 1000U + DEBOUNCE_MS;
 
     Config_SetDefaults(&cfg);
-    Crossing_Init(&x, 0U);
+    Crossing_Init(&x, &cfg, 0U);
 
     for (uint32_t t = 0U; t <= pressed + 500U; t += CONTROL_STEP_MS)
     {
         in.ped[0] = (t >= 1000U && t < 1100U);
-        Crossing_Update(&x, &in, &cfg, t);
+        Step_Crossing(&x, &in, &cfg, t);
     }
-    Crossing_GetRemaining(&x, &cfg, pressed + 500U, remaining);
+    Crossing_GetRemaining(&x, &cfg, SoftTimer_Left, pressed + 500U, remaining);
 
     CHECK("P1 counts down after the PL1 press", remaining[0] == cfg.pedestrianDelay - 500U);
     CHECK("W1 empty before the walk",           remaining[1] == 0U);
@@ -889,6 +1119,38 @@ void Test_Crossing_Remaining(void)
     CHECK("G1 counts down while vertical is idle green",
           remaining[4] == cfg.greenDelay - (pressed + 500U));
     CHECK("R1, G2 and R2 empty", remaining[5] == 0U && remaining[6] == 0U && remaining[7] == 0U);
+}
+
+/**
+ * @brief  Crossing_GetTimers lists every timer of the crossing in the
+ *         TMR_ order, and only the blink timers are periodic.
+ */
+void Test_Crossing_Timers(void)
+{
+    TimingConfig    cfg;
+    TrafficCrossing x;
+    DelayTimer     *timers[TMR_COUNT];
+    uint32_t        total[8];
+
+    Config_SetDefaults(&cfg);
+    Crossing_Init(&x, &cfg, 0U);
+    Crossing_GetTimers(&x, timers);
+
+    CHECK("road timers first",  timers[TMR_ROAD_STATE] == &x.road.stateTimer &&
+                                timers[TMR_ROAD_WAIT]  == &x.road.waitTimer);
+    CHECK("then PL1",           timers[TMR_PL1_STATE] == &x.ped[0].stateTimer &&
+                                timers[TMR_PL1_BLINK] == &x.ped[0].blinkTimer);
+    CHECK("then PL2",           timers[TMR_PL2_STATE] == &x.ped[1].stateTimer &&
+                                timers[TMR_PL2_BLINK] == &x.ped[1].blinkTimer);
+    CHECK("only blink timers are periodic",
+          timers[TMR_PL1_BLINK]->periodic && timers[TMR_PL2_BLINK]->periodic &&
+          !timers[TMR_ROAD_STATE]->periodic && !timers[TMR_ROAD_WAIT]->periodic &&
+          !timers[TMR_PL1_STATE]->periodic && !timers[TMR_PL2_STATE]->periodic);
+
+    Crossing_GetBarTotals(&cfg, total);
+    CHECK("bar totals in display order",
+          total[0] == cfg.pedestrianDelay && total[1] == cfg.walkingDelay &&
+          total[4] == cfg.greenDelay && total[7] == cfg.redDelayMax);
 }
 
 /* Private functions ---------------------------------------------------------*/
@@ -933,9 +1195,16 @@ static char Colour(uint32_t lights, uint32_t red, uint32_t yellow, uint32_t gree
 static void Step_Pedestrian(PedestrianCrossing *ped, const TimingConfig *cfg,
                             bool button, bool carsStopped, uint32_t now)
 {
+    DelayTimer *timers[2];
+
+    Pedestrian_GetTimers(ped, timers);
+    SoftTimer_Poll(timers, 2U, now);
+
     Pedestrian_HandleInput(ped, button, now);
     Pedestrian_UpdateState(ped, cfg, now, carsStopped);
-    Pedestrian_UpdateIndicator(ped, cfg, now);
+    Pedestrian_UpdateIndicator(ped);
+
+    SoftTimer_Apply(timers, 2U, now);
 }
 
 /**
@@ -947,6 +1216,29 @@ static void Step_Pedestrian(PedestrianCrossing *ped, const TimingConfig *cfg,
 static void Step_Car(CarCrossing *car, const TimingConfig *cfg,
                      bool vertical, bool horizontal, uint32_t now)
 {
+    DelayTimer *timers[2];
+
+    CarCrossing_GetTimers(car, timers);
+    SoftTimer_Poll(timers, 2U, now);
+
     CarCrossing_HandleInputs(car, vertical, horizontal, false, false, now);
     CarCrossing_UpdateState(car, cfg, now);
+
+    SoftTimer_Apply(timers, 2U, now);
+}
+
+/**
+ * @brief  One control step of the complete crossing, as in the Task 3 loop.
+ */
+static void Step_Crossing(TrafficCrossing *x, const CrossingInputs *in,
+                          const TimingConfig *cfg, uint32_t now)
+{
+    DelayTimer *timers[TMR_COUNT];
+
+    Crossing_GetTimers(x, timers);
+    SoftTimer_Poll(timers, TMR_COUNT, now);
+
+    Crossing_Update(x, in, cfg, now);
+
+    SoftTimer_Apply(timers, TMR_COUNT, now);
 }
