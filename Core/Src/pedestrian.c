@@ -1,8 +1,12 @@
 /**
  * @file    pedestrian.c
  * @brief   Implementation of Task 1: Pedestrian crossing.
+ *
+ * Each state starts its DelayTimer when it is entered and the state
+ * machine moves on when the timer has expired. The blue indicator is
+ * toggled by a periodic DelayTimer.
  * @author  Bryan, Josef
- * @date    2026-12-07
+ * @date    2026-12-08
  */
 
 /* Includes ------------------------------------------------------------------*/
@@ -33,7 +37,7 @@ static uint8_t Pedestrian_Index(const PedestrianCrossing *ped);
 /**
  * @brief Initialize the pedestrian crossing state machine.
  *
- * Sets the initial state to PED_IDLE, resets all timing variables,
+ * Sets the initial state to PED_IDLE, stops both timers,
  * clears pending requests and initializes the debounce filter.
  *
  * @param[out] ped       Pedestrian crossing structure.
@@ -49,13 +53,27 @@ void Pedestrian_Init(PedestrianCrossing *ped, uint8_t crossing, uint32_t now)
 
     ped->state          = PED_IDLE;
     ped->crossing       = crossing;
-    ped->stateStart     = now;
-    ped->requestStart   = now;
-    ped->lastToggle     = now;
     ped->requestPending = false;
     ped->indicatorOn    = false;
 
+    DelayTimer_Init(&ped->stateTimer, false);
+    DelayTimer_Init(&ped->blinkTimer, true);
+    DelayTimer_Stop(&ped->stateTimer);   /* in case they were running before a re-init */
+    DelayTimer_Stop(&ped->blinkTimer);
+
     Debounce_Init(&ped->button, false, now);
+}
+
+/**
+ * @brief List the crossing's delay timers, for the clock owner.
+ *
+ * @param[in]  ped     Pedestrian crossing structure.
+ * @param[out] timers  [0] = state timer, [1] = blink timer.
+ */
+void Pedestrian_GetTimers(PedestrianCrossing *ped, DelayTimer *timers[2])
+{
+    timers[0] = &ped->stateTimer;
+    timers[1] = &ped->blinkTimer;
 }
 
 /**
@@ -85,25 +103,20 @@ void Pedestrian_HandleInput(PedestrianCrossing *ped,
         !ped->requestPending)
     {
         ped->requestPending = true;
-        ped->requestStart   = now;
     }
 }
 
 /**
  * @brief Update the pedestrian request indicator.
  *
- * Toggles the indicator every toggleFreq ms while the
- * pedestrian is waiting to cross.
+ * Toggles the indicator each time the blink timer (period toggleFreq)
+ * runs out while the pedestrian is waiting to cross.
  *
  * @param[in,out] ped  Pedestrian crossing structure.
- * @param[in]     cfg  Timing configuration.
- * @param         now  Current tick value in ms.
  */
-void Pedestrian_UpdateIndicator(PedestrianCrossing *ped,
-                                const TimingConfig *cfg,
-                                uint32_t now)
+void Pedestrian_UpdateIndicator(PedestrianCrossing *ped)
 {
-    if (ped == NULL || cfg == NULL)
+    if (ped == NULL)
     {
         return;
     }
@@ -111,10 +124,9 @@ void Pedestrian_UpdateIndicator(PedestrianCrossing *ped,
     if (ped->state == PED_WAITING ||
         ped->state == PED_CAR_STOPPING)
     {
-        if (Timer_Elapsed(ped->lastToggle, now, cfg->toggleFreq))
+        if (DelayTimer_TakeExpired(&ped->blinkTimer))
         {
             ped->indicatorOn = !ped->indicatorOn;
-            ped->lastToggle = now;
         }
     }
     else
@@ -158,61 +170,56 @@ void Pedestrian_UpdateState(PedestrianCrossing *ped,
 
             if (ped->requestPending)
             {
+                /* Cars start stopping orangeDelay before pedestrianDelay
+                   is up, so they are red exactly pedestrianDelay after
+                   the press (R1.3) */
                 ped->state       = PED_WAITING;
-                ped->stateStart  = now;
-                ped->lastToggle  = now;
                 ped->indicatorOn = true;
+                DelayTimer_Start(&ped->stateTimer,
+                                 cfg->pedestrianDelay - cfg->orangeDelay);
+                DelayTimer_Start(&ped->blinkTimer, cfg->toggleFreq);
             }
 
             break;
 
         case PED_WAITING:
 
-            if (Timer_Elapsed(ped->requestStart,
-                              now,
-                              cfg->pedestrianDelay -
-                              cfg->orangeDelay))
+            if (DelayTimer_Expired(&ped->stateTimer))
             {
-                ped->state      = PED_CAR_STOPPING;
-                ped->stateStart = now;
+                ped->state = PED_CAR_STOPPING;
+                DelayTimer_Start(&ped->stateTimer, cfg->orangeDelay);
             }
 
             break;
 
         case PED_CAR_STOPPING:
 
-            if (Timer_Elapsed(ped->stateStart,
-                              now,
-                              cfg->orangeDelay) &&
+            if (DelayTimer_Expired(&ped->stateTimer) &&
                 carsStopped)
             {
                 ped->state       = PED_WALKING;
-                ped->stateStart  = now;
                 ped->indicatorOn = false;
+                DelayTimer_Stop(&ped->blinkTimer);
+                DelayTimer_Start(&ped->stateTimer, cfg->walkingDelay);
             }
 
             break;
 
         case PED_WALKING:
 
-            if (Timer_Elapsed(ped->stateStart,
-                              now,
-                              cfg->walkingDelay))
+            if (DelayTimer_Expired(&ped->stateTimer))
             {
-                ped->state      = PED_CAR_STARTING;
-                ped->stateStart = now;
+                ped->state = PED_CAR_STARTING;
+                DelayTimer_Start(&ped->stateTimer, cfg->orangeDelay);
             }
 
             break;
 
         case PED_CAR_STARTING:
 
-            if (Timer_Elapsed(ped->stateStart,
-                              now,
-                              cfg->orangeDelay))
+            if (DelayTimer_Expired(&ped->stateTimer))
             {
                 ped->state          = PED_IDLE;
-                ped->stateStart     = now;
                 ped->requestPending = false;
                 ped->indicatorOn    = false;
             }
@@ -330,25 +337,19 @@ bool Pedestrian_IsWalking(const PedestrianCrossing *ped)
 /**
  * @brief Check whether the crossing cars must start stopping now.
  *
- * True from pedestrianDelay - orangeDelay after the press, so the cars
- * can be red pedestrianDelay ms after the press (R1.3), and until the
- * walk phase ends.
+ * True once the waiting timer (pedestrianDelay - orangeDelay) has run
+ * out, so the cars can be red pedestrianDelay ms after the press (R1.3),
+ * and until the walk phase ends.
  *
  * @param[in] ped  Pedestrian crossing structure.
- * @param[in] cfg  Timing configuration.
- * @param     now  Current tick value in ms.
  * @return True if the crossing road must be stopped.
  */
-bool Pedestrian_NeedsStop(const PedestrianCrossing *ped,
-                          const TimingConfig *cfg, uint32_t now)
+bool Pedestrian_NeedsStop(const PedestrianCrossing *ped)
 {
-    uint32_t lead = (cfg->pedestrianDelay > cfg->orangeDelay) ?
-                    (cfg->pedestrianDelay - cfg->orangeDelay) : 0U;
-
     switch (ped->state)
     {
         case PED_WAITING:
-            return Timer_Elapsed(ped->requestStart, now, lead);
+            return DelayTimer_Expired(&ped->stateTimer);
 
         case PED_CAR_STOPPING:
         case PED_WALKING:
@@ -362,17 +363,26 @@ bool Pedestrian_NeedsStop(const PedestrianCrossing *ped,
 /**
  * @brief Time left until the cars must be red (display bar P).
  *
- * @param[in] ped  Pedestrian crossing structure.
- * @param[in] cfg  Timing configuration.
- * @param     now  Current tick value in ms.
+ * While waiting, the orange phase still follows the running timer, so
+ * it is added.
+ *
+ * @param[in] ped   Pedestrian crossing structure.
+ * @param[in] cfg   Timing configuration.
+ * @param     left  Reads the time left on a timer from the clock owner.
+ * @param     now   Current tick value in ms.
  * @return Remaining pedestrianDelay in ms, or 0 when no request is waiting.
  */
 uint32_t Pedestrian_RemainingRequest(const PedestrianCrossing *ped,
-                                     const TimingConfig *cfg, uint32_t now)
+                                     const TimingConfig *cfg,
+                                     TimerLeftFn left, uint32_t now)
 {
-    if (ped->state == PED_WAITING || ped->state == PED_CAR_STOPPING)
+    if (ped->state == PED_WAITING)
     {
-        return Timer_Remaining(ped->requestStart, now, cfg->pedestrianDelay);
+        return left(&ped->stateTimer, now) + cfg->orangeDelay;
+    }
+    if (ped->state == PED_CAR_STOPPING)
+    {
+        return left(&ped->stateTimer, now);
     }
     return 0U;
 }
@@ -380,17 +390,17 @@ uint32_t Pedestrian_RemainingRequest(const PedestrianCrossing *ped,
 /**
  * @brief Time left of the walk phase (display bar W).
  *
- * @param[in] ped  Pedestrian crossing structure.
- * @param[in] cfg  Timing configuration.
- * @param     now  Current tick value in ms.
+ * @param[in] ped   Pedestrian crossing structure.
+ * @param     left  Reads the time left on a timer from the clock owner.
+ * @param     now   Current tick value in ms.
  * @return Remaining walkingDelay in ms, or 0 outside the walk phase.
  */
 uint32_t Pedestrian_RemainingWalk(const PedestrianCrossing *ped,
-                                  const TimingConfig *cfg, uint32_t now)
+                                  TimerLeftFn left, uint32_t now)
 {
     if (ped->state == PED_WALKING)
     {
-        return Timer_Remaining(ped->stateStart, now, cfg->walkingDelay);
+        return left(&ped->stateTimer, now);
     }
     return 0U;
 }

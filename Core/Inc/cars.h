@@ -3,13 +3,14 @@
  * @brief   State machine and logic for Task 2:
  *          Car crossing.
  * @author  Bryan, Josef
- * @date    2026-12-07
+ * @date    2026-12-08
  */
 
 #ifndef INC_CARS_H_
 #define INC_CARS_H_
 
 #include "hardware.h"
+#include "delay_timer.h"
 
 /* Types ---------------------------------------------------------------------*/
 
@@ -30,8 +31,8 @@ typedef struct
 {
     CarState state;
 
-    uint32_t stateStart;
-    uint32_t waitingStart;
+    DelayTimer stateTimer;    /**< Orange or green phase of the current state. */
+    DelayTimer waitTimer;     /**< Longest wait for a car at red (R2.6). */
 
     bool waitingActive;
     bool verticalActive;
@@ -50,7 +51,8 @@ typedef struct
 /* Functions -----------------------------------------------------------------*/
 
 /* Initialization */
-void CarCrossing_Init(CarCrossing *car, uint32_t now);
+void CarCrossing_Init(CarCrossing *car, const TimingConfig *cfg, uint32_t now);
+void CarCrossing_GetTimers(CarCrossing *car, DelayTimer *timers[2]);
 
 /* Input handling */
 void CarCrossing_HandleInputs(CarCrossing *car,
@@ -74,9 +76,9 @@ bool CarCrossing_IsVerticalStopped(const CarCrossing *car);
 bool CarCrossing_IsHorizontalStopped(const CarCrossing *car);
 
 /* Display (Task 4) */
-uint32_t CarCrossing_RemainingGreen(const CarCrossing *car, const TimingConfig *cfg,
+uint32_t CarCrossing_RemainingGreen(const CarCrossing *car, TimerLeftFn left,
                                     uint32_t now, bool vertical);
 uint32_t CarCrossing_RemainingRed(const CarCrossing *car, const TimingConfig *cfg,
-                                  uint32_t now, bool vertical);
+                                  TimerLeftFn left, uint32_t now, bool vertical);
 
 #endif /* INC_CARS_H_ */
