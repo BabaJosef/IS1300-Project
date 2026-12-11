@@ -17,28 +17,28 @@
 /** States of the car crossing state machine. */
 typedef enum
 {
-    CAR_VERTICAL_GREEN,
-    CAR_VERTICAL_STOPPING,
-    CAR_HORIZONTAL_STARTING,
-    CAR_HORIZONTAL_GREEN,
-    CAR_HORIZONTAL_STOPPING,
-    CAR_VERTICAL_STARTING
+    CAR_VERTICAL_GREEN,       /**< Vertical road green, horizontal road red. */
+    CAR_VERTICAL_STOPPING,    /**< Vertical road orange on its way to red. */
+    CAR_HORIZONTAL_STARTING,  /**< Horizontal road orange on its way to green. */
+    CAR_HORIZONTAL_GREEN,     /**< Horizontal road green, vertical road red. */
+    CAR_HORIZONTAL_STOPPING,  /**< Horizontal road orange on its way to red. */
+    CAR_VERTICAL_STARTING     /**< Vertical road orange on its way to green. */
 
 } CarState;
 
 /** Stores the current state and timing of the car crossing. */
 typedef struct
 {
-    CarState state;
+    CarState state;           /**< Current state of the state machine. */
 
     DelayTimer stateTimer;    /**< Orange or green phase of the current state. */
     DelayTimer waitTimer;     /**< Longest wait for a car at red (R2.6). */
 
-    bool waitingActive;
-    bool verticalActive;
-    bool horizontalActive;
+    bool waitingActive;       /**< The wait timer runs for a car at red. */
+    bool verticalActive;      /**< A car is active on the vertical road (TL1 or TL3). */
+    bool horizontalActive;    /**< A car is active on the horizontal road (TL2 or TL4). */
 
-    Debounce cars[4];
+    Debounce cars[4];         /**< Debounce filters of the car switches TL1 to TL4. */
 
     /* Pedestrian requests (Task 3 only; all false in Task 2) */
     bool pedStopVertical;     /**< PL1 needs the vertical road stopped now. */
