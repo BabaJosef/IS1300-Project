@@ -3,8 +3,13 @@
  * @brief   Main loops for Task 1 (pedestrian crossing), Task 2 (car
  *          crossing) and Task 3+4 (complete crossing with display and
  *          brightness control), selected with TASK_NUMBER.
+ *
+ * These are the superloop versions, used without FreeRTOS. The delay
+ * timers of the state machines run on the software clock
+ * (SoftTimer_Poll before each update, SoftTimer_Apply after it).
+ * The FreeRTOS version of Task 3+4 is in freertos.c.
  * @author  Bryan, Josef
- * @date    2026-12-07
+ * @date    2026-12-08
  */
 
 /* Includes ------------------------------------------------------------------*/
@@ -15,6 +20,7 @@
 #include "crossing.h"
 #include "display.h"
 #include "hardware.h"
+#include "delay_timer.h"
 #include "main.h"
 
 /* Private defines -----------------------------------------------------------*/
@@ -72,6 +78,7 @@ static void Task1_Program(void)
 {
     TimingConfig cfg;
     PedestrianCrossing ped;
+    DelayTimer *timers[2];
 
     uint32_t now;
     uint32_t lights;
@@ -84,6 +91,7 @@ static void Task1_Program(void)
 
     /* Initialize pedestrian crossing */
     Pedestrian_Init(&ped, PL1_SW, HAL_GetTick());
+    Pedestrian_GetTimers(&ped, timers);
 
     /* Set initial traffic lights */
     SR_Write(Pedestrian_GetLights(&ped));
@@ -91,6 +99,9 @@ static void Task1_Program(void)
     while (1)
     {
         now = HAL_GetTick();
+
+        /* Mark the delay timers that ran out */
+        SoftTimer_Poll(timers, 2U, now);
 
         /* Read and process pedestrian button */
         Pedestrian_HandleInput(&ped,
@@ -101,7 +112,10 @@ static void Task1_Program(void)
         Pedestrian_UpdateState(&ped, &cfg, now, true);
 
         /* Update blue indicator */
-        Pedestrian_UpdateIndicator(&ped, &cfg, now);
+        Pedestrian_UpdateIndicator(&ped);
+
+        /* Start and stop the timers the state machine asked for */
+        SoftTimer_Apply(timers, 2U, now);
 
         /* Generate LED pattern */
         lights = Pedestrian_GetLights(&ped);
@@ -123,6 +137,7 @@ static void Task2_Program(void)
 {
     TimingConfig cfg;
     CarCrossing car;
+    DelayTimer *timers[2];
 
     uint32_t now;
     uint32_t lights;
@@ -134,7 +149,8 @@ static void Task2_Program(void)
     Config_SetDefaults(&cfg);
 
     /* Initialize car crossing */
-    CarCrossing_Init(&car, HAL_GetTick());
+    CarCrossing_Init(&car, &cfg, HAL_GetTick());
+    CarCrossing_GetTimers(&car, timers);
 
     /* Set initial traffic lights */
     SR_Write(CarCrossing_GetLights(&car));
@@ -142,6 +158,9 @@ static void Task2_Program(void)
     while (1)
     {
         now = HAL_GetTick();
+
+        /* Mark the delay timers that ran out */
+        SoftTimer_Poll(timers, 2U, now);
 
         /* Read and process all four car switches */
         CarCrossing_HandleInputs(&car,
@@ -153,6 +172,9 @@ static void Task2_Program(void)
 
         /* Update state machine */
         CarCrossing_UpdateState(&car, &cfg, now);
+
+        /* Start and stop the timers the state machine asked for */
+        SoftTimer_Apply(timers, 2U, now);
 
         /* Generate LED pattern */
         lights = CarCrossing_GetLights(&car);
@@ -176,6 +198,7 @@ static void Task3_Program(void)
     TimingConfig    cfg;
     TrafficCrossing crossing;
     CrossingInputs  in;
+    DelayTimer     *timers[TMR_COUNT];
     uint32_t        remaining[DISPLAY_NUM_BARS];
     uint32_t        total[DISPLAY_NUM_BARS];
     uint32_t        now;
@@ -189,17 +212,11 @@ static void Task3_Program(void)
 
     /* Initialize timing and the crossing */
     Config_SetDefaults(&cfg);
-    Crossing_Init(&crossing, HAL_GetTick());
+    Crossing_Init(&crossing, &cfg, HAL_GetTick());
+    Crossing_GetTimers(&crossing, timers);
 
     /* Full length of each display bar: P1 W1 P2 W2 G1 R1 G2 R2 */
-    total[0] = cfg.pedestrianDelay;
-    total[1] = cfg.walkingDelay;
-    total[2] = cfg.pedestrianDelay;
-    total[3] = cfg.walkingDelay;
-    total[4] = cfg.greenDelay;
-    total[5] = cfg.redDelayMax;
-    total[6] = cfg.greenDelay;
-    total[7] = cfg.redDelayMax;
+    Crossing_GetBarTotals(&cfg, total);
 
     lastPot     = HAL_GetTick();
     lastDisplay = HAL_GetTick();
@@ -207,6 +224,9 @@ static void Task3_Program(void)
     while (1)
     {
         now = HAL_GetTick();
+
+        /* Mark the delay timers that ran out */
+        SoftTimer_Poll(timers, TMR_COUNT, now);
 
         /* Read all inputs */
         in.car[0] = Inputs_ReadCar(TL1_CAR);
@@ -218,6 +238,7 @@ static void Task3_Program(void)
 
         /* Update the crossing and the lights */
         Crossing_Update(&crossing, &in, &cfg, now);
+        SoftTimer_Apply(timers, TMR_COUNT, now);
         SR_Write(Crossing_GetLights(&crossing));
 
         /* Brightness from the potentiometer (R4.1) */
@@ -230,7 +251,7 @@ static void Task3_Program(void)
         /* Remaining waiting times on the display (R4.2) */
         if (Timer_Elapsed(lastDisplay, now, DISPLAY_PERIOD_MS))
         {
-            Crossing_GetRemaining(&crossing, &cfg, now, remaining);
+            Crossing_GetRemaining(&crossing, &cfg, SoftTimer_Left, now, remaining);
             Display_DrawBars(remaining, total);
             lastDisplay = now;
         }

@@ -1,8 +1,12 @@
 /**
  * @file    cars.c
  * @brief   Implementation of Task 2: Car crossing.
+ *
+ * Every delay (orange, green, longest wait at red) is a DelayTimer.
+ * The state machine starts a timer when it enters a state and moves on
+ * when the timer has expired; it never measures time itself.
  * @author  Bryan, Josef
- * @date    2026-12-07
+ * @date    2026-12-08
  */
 
 /* Includes ------------------------------------------------------------------*/
@@ -27,8 +31,11 @@
 static bool CarCrossing_ShouldSwitch(CarCrossing *car,
                                     const TimingConfig *cfg,
                                     bool greenActive,
-                                    bool redActive,
-                                    uint32_t now);
+                                    bool redActive);
+static void CarCrossing_Enter(CarCrossing *car, CarState next,
+                              uint32_t duration);
+static void CarCrossing_StopWaiting(CarCrossing *car);
+static uint32_t CarCrossing_SwitchDelay(const TimingConfig *cfg);
 
 
 /* Public functions ----------------------------------------------------------*/
@@ -39,21 +46,25 @@ static bool CarCrossing_ShouldSwitch(CarCrossing *car,
  * @brief Initialize the car crossing state machine.
  *
  * The vertical direction starts green and the
- * horizontal direction starts red.
+ * horizontal direction starts red. The green timer is started.
  *
  * @param[out] car  Car crossing structure.
- * @param      now  Current tick value in ms.
+ * @param[in]  cfg  Timing configuration.
+ * @param      now  Current tick value in ms (for the debounce filters).
  */
-void CarCrossing_Init(CarCrossing *car, uint32_t now)
+void CarCrossing_Init(CarCrossing *car, const TimingConfig *cfg, uint32_t now)
 {
-    if (car == NULL)
+    if (car == NULL || cfg == NULL)
     {
         return;
     }
 
-    car->state            = CAR_VERTICAL_GREEN;
-    car->stateStart       = now;
-    car->waitingStart     = now;
+    DelayTimer_Init(&car->stateTimer, false);
+    DelayTimer_Init(&car->waitTimer, false);
+    DelayTimer_Stop(&car->waitTimer);   /* in case it was running before a re-init */
+
+    car->state = CAR_VERTICAL_GREEN;
+    DelayTimer_Start(&car->stateTimer, cfg->greenDelay);
 
     car->waitingActive    = false;
     car->verticalActive   = false;
@@ -69,6 +80,18 @@ void CarCrossing_Init(CarCrossing *car, uint32_t now)
     {
         Debounce_Init(&car->cars[i], false, now);
     }
+}
+
+/**
+ * @brief List the car crossing's delay timers, for the clock owner.
+ *
+ * @param[in]  car     Car crossing structure.
+ * @param[out] timers  [0] = state timer, [1] = wait timer.
+ */
+void CarCrossing_GetTimers(CarCrossing *car, DelayTimer *timers[2])
+{
+    timers[0] = &car->stateTimer;
+    timers[1] = &car->waitTimer;
 }
 
 /**
@@ -129,36 +152,28 @@ void CarCrossing_UpdateState(CarCrossing *car,
                 (car->pedStopVertical ||
                  CarCrossing_ShouldSwitch(car, cfg,
                                           car->verticalActive,
-                                          car->horizontalActive,
-                                          now)))
+                                          car->horizontalActive)))
             {
-                car->state         = CAR_VERTICAL_STOPPING;
-                car->stateStart    = now;
-                car->waitingActive = false;
+                CarCrossing_StopWaiting(car);
+                CarCrossing_Enter(car, CAR_VERTICAL_STOPPING, cfg->orangeDelay);
             }
 
             break;
 
         case CAR_VERTICAL_STOPPING:
 
-            if (Timer_Elapsed(car->stateStart,
-                              now,
-                              cfg->orangeDelay))
+            if (DelayTimer_Expired(&car->stateTimer))
             {
-                car->state      = CAR_HORIZONTAL_STARTING;
-                car->stateStart = now;
+                CarCrossing_Enter(car, CAR_HORIZONTAL_STARTING, cfg->orangeDelay);
             }
 
             break;
 
         case CAR_HORIZONTAL_STARTING:
 
-            if (Timer_Elapsed(car->stateStart,
-                              now,
-                              cfg->orangeDelay))
+            if (DelayTimer_Expired(&car->stateTimer))
             {
-                car->state      = CAR_HORIZONTAL_GREEN;
-                car->stateStart = now;
+                CarCrossing_Enter(car, CAR_HORIZONTAL_GREEN, cfg->greenDelay);
             }
 
             break;
@@ -171,43 +186,35 @@ void CarCrossing_UpdateState(CarCrossing *car,
                 (car->pedStopHorizontal ||
                  CarCrossing_ShouldSwitch(car, cfg,
                                           car->horizontalActive,
-                                          car->verticalActive,
-                                          now)))
+                                          car->verticalActive)))
             {
-                car->state         = CAR_HORIZONTAL_STOPPING;
-                car->stateStart    = now;
-                car->waitingActive = false;
+                CarCrossing_StopWaiting(car);
+                CarCrossing_Enter(car, CAR_HORIZONTAL_STOPPING, cfg->orangeDelay);
             }
 
             break;
 
         case CAR_HORIZONTAL_STOPPING:
 
-            if (Timer_Elapsed(car->stateStart,
-                              now,
-                              cfg->orangeDelay))
+            if (DelayTimer_Expired(&car->stateTimer))
             {
-                car->state      = CAR_VERTICAL_STARTING;
-                car->stateStart = now;
+                CarCrossing_Enter(car, CAR_VERTICAL_STARTING, cfg->orangeDelay);
             }
 
             break;
 
         case CAR_VERTICAL_STARTING:
 
-            if (Timer_Elapsed(car->stateStart,
-                              now,
-                              cfg->orangeDelay))
+            if (DelayTimer_Expired(&car->stateTimer))
             {
-                car->state      = CAR_VERTICAL_GREEN;
-                car->stateStart = now;
+                CarCrossing_Enter(car, CAR_VERTICAL_GREEN, cfg->greenDelay);
             }
 
             break;
 
         default:
 
-            CarCrossing_Init(car, now);
+            CarCrossing_Init(car, cfg, now);
             break;
     }
 }
@@ -307,20 +314,20 @@ bool CarCrossing_IsHorizontalStopped(const CarCrossing *car)
  * @brief Time left before an idle green swaps direction (display bar G).
  *
  * @param[in] car       Car crossing structure.
- * @param[in] cfg       Timing configuration.
+ * @param     left      Reads the time left on a timer from the clock owner.
  * @param     now       Current tick value in ms.
  * @param     vertical  true for the vertical road, false for horizontal.
- * @return Remaining greenDelay in ms while that road is green with no
- *         cars anywhere (R2.4), otherwise 0.
+ * @return Time left on the green timer in ms while that road is green
+ *         with no cars anywhere (R2.4), otherwise 0.
  */
-uint32_t CarCrossing_RemainingGreen(const CarCrossing *car, const TimingConfig *cfg,
+uint32_t CarCrossing_RemainingGreen(const CarCrossing *car, TimerLeftFn left,
                                     uint32_t now, bool vertical)
 {
     CarState green = vertical ? CAR_VERTICAL_GREEN : CAR_HORIZONTAL_GREEN;
 
     if (car->state == green && !car->verticalActive && !car->horizontalActive)
     {
-        return Timer_Remaining(car->stateStart, now, cfg->greenDelay);
+        return left(&car->stateTimer, now);
     }
     return 0U;
 }
@@ -328,21 +335,27 @@ uint32_t CarCrossing_RemainingGreen(const CarCrossing *car, const TimingConfig *
 /**
  * @brief Time left for cars waiting at red (display bar R).
  *
+ * The wait timer runs until the switch starts; the two orange phases
+ * that follow are added, so the bar reaches 0 when the car gets green.
+ *
  * @param[in] car       Car crossing structure.
  * @param[in] cfg       Timing configuration.
+ * @param     left      Reads the time left on a timer from the clock owner.
  * @param     now       Current tick value in ms.
  * @param     vertical  true for cars waiting on the vertical road.
  * @return Remaining redDelayMax in ms while cars on that road wait for
  *         busy green traffic (R2.6), otherwise 0.
  */
 uint32_t CarCrossing_RemainingRed(const CarCrossing *car, const TimingConfig *cfg,
-                                  uint32_t now, bool vertical)
+                                  TimerLeftFn left, uint32_t now, bool vertical)
 {
     CarState otherGreen = vertical ? CAR_HORIZONTAL_GREEN : CAR_VERTICAL_GREEN;
 
-    if (car->state == otherGreen && car->waitingActive)
+    if (car->state == otherGreen && car->waitingActive &&
+        !DelayTimer_Expired(&car->waitTimer))
     {
-        return Timer_Remaining(car->waitingStart, now, cfg->redDelayMax);
+        return left(&car->waitTimer, now) +
+               (cfg->redDelayMax - CarCrossing_SwitchDelay(cfg));
     }
     return 0U;
 }
@@ -356,27 +369,23 @@ uint32_t CarCrossing_RemainingRed(const CarCrossing *car, const TimingConfig *cf
  * @param[in]     cfg          Timing configuration.
  * @param         greenActive  Cars present in the green direction.
  * @param         redActive    Cars present in the red direction.
- * @param         now          Current tick value in ms.
  *
  * @return True if the traffic direction should change.
  */
 static bool CarCrossing_ShouldSwitch(CarCrossing *car,
                                     const TimingConfig *cfg,
                                     bool greenActive,
-                                    bool redActive,
-                                    uint32_t now)
+                                    bool redActive)
 {
     /* No cars waiting at red */
     if (!redActive)
     {
-        car->waitingActive = false;
+        CarCrossing_StopWaiting(car);
 
-        /* No cars in either direction */
+        /* No cars in either direction: swap when the green timer runs out */
         if (!greenActive)
         {
-            return Timer_Elapsed(car->stateStart,
-                                 now,
-                                 cfg->greenDelay);
+            return DelayTimer_Expired(&car->stateTimer);
         }
 
         /* Cars driving and nobody waiting */
@@ -386,28 +395,66 @@ static bool CarCrossing_ShouldSwitch(CarCrossing *car,
     /* Cars waiting, but nobody driving */
     if (!greenActive)
     {
-        car->waitingActive = false;
+        CarCrossing_StopWaiting(car);
 
         return true;
     }
 
-    /* Cars present in both directions */
+    /* Cars present in both directions: start the wait timer once */
     if (!car->waitingActive)
     {
         car->waitingActive = true;
-        car->waitingStart  = now;
+        DelayTimer_Start(&car->waitTimer, CarCrossing_SwitchDelay(cfg));
     }
 
-    /* Account for both orange transitions */
-    uint32_t switchDelay = 0U;
+    return DelayTimer_Expired(&car->waitTimer);
+}
 
+/**
+ * @brief Move to a new state and start its timer.
+ *
+ * @param[in,out] car       Car crossing structure.
+ * @param         next      State to enter.
+ * @param         duration  Length of the new state's phase, in ms.
+ */
+static void CarCrossing_Enter(CarCrossing *car, CarState next,
+                              uint32_t duration)
+{
+    car->state = next;
+    DelayTimer_Start(&car->stateTimer, duration);
+}
+
+/**
+ * @brief Forget a waiting car and stop its wait timer.
+ *
+ * Only stops the timer when it was in use, so the clock owner is not
+ * asked to stop an idle timer on every update.
+ *
+ * @param[in,out] car  Car crossing structure.
+ */
+static void CarCrossing_StopWaiting(CarCrossing *car)
+{
+    if (car->waitingActive)
+    {
+        car->waitingActive = false;
+        DelayTimer_Stop(&car->waitTimer);
+    }
+}
+
+/**
+ * @brief Wait before starting the switch for a car at red (R2.6).
+ *
+ * The switch takes two orange phases, so it starts that much earlier
+ * to give the waiting car green redDelayMax after it arrived.
+ *
+ * @param[in] cfg  Timing configuration.
+ * @return redDelayMax - 2 * orangeDelay in ms, or 0 if that is negative.
+ */
+static uint32_t CarCrossing_SwitchDelay(const TimingConfig *cfg)
+{
     if (cfg->orangeDelay <= cfg->redDelayMax / 2U)
     {
-        switchDelay = cfg->redDelayMax -
-                      2U * cfg->orangeDelay;
+        return cfg->redDelayMax - 2U * cfg->orangeDelay;
     }
-
-    return Timer_Elapsed(car->waitingStart,
-                         now,
-                         switchDelay);
+    return 0U;
 }

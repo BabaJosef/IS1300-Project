@@ -11,7 +11,7 @@
  * stopped for pedestrians (R3.5): they must give way.
  *
  * @author  Bryan, Josef
- * @date    2026-12-07
+ * @date    2026-12-08
  */
 
 /* Includes ------------------------------------------------------------------*/
@@ -25,13 +25,29 @@
  * Vertical road green, horizontal red, both pedestrian crossings red.
  *
  * @param[out] x    Crossing to initialise.
+ * @param[in]  cfg  Timing configuration.
  * @param      now  Current tick, in ms.
  */
-void Crossing_Init(TrafficCrossing *x, uint32_t now)
+void Crossing_Init(TrafficCrossing *x, const TimingConfig *cfg, uint32_t now)
 {
-    CarCrossing_Init(&x->road, now);
+    CarCrossing_Init(&x->road, cfg, now);
     Pedestrian_Init(&x->ped[0], PL1_SW, now);
     Pedestrian_Init(&x->ped[1], PL2_SW, now);
+}
+
+/**
+ * @brief  List all delay timers of the crossing, for the clock owner.
+ *
+ * Positions are the TMR_ defines in crossing.h.
+ *
+ * @param[in]  x       Crossing.
+ * @param[out] timers  TMR_COUNT pointers to the crossing's timers.
+ */
+void Crossing_GetTimers(TrafficCrossing *x, DelayTimer *timers[TMR_COUNT])
+{
+    CarCrossing_GetTimers(&x->road, &timers[TMR_ROAD_STATE]);
+    Pedestrian_GetTimers(&x->ped[0], &timers[TMR_PL1_STATE]);
+    Pedestrian_GetTimers(&x->ped[1], &timers[TMR_PL2_STATE]);
 }
 
 /**
@@ -60,8 +76,8 @@ void Crossing_Update(TrafficCrossing *x, const CrossingInputs *in,
 
     /* PL1 needs the vertical road stopped, PL2 the horizontal road */
     CarCrossing_SetPedestrians(&x->road,
-                               Pedestrian_NeedsStop(p1, cfg, now), Pedestrian_IsActive(p1),
-                               Pedestrian_NeedsStop(p2, cfg, now), Pedestrian_IsActive(p2));
+                               Pedestrian_NeedsStop(p1), Pedestrian_IsActive(p1),
+                               Pedestrian_NeedsStop(p2), Pedestrian_IsActive(p2));
     CarCrossing_UpdateState(&x->road, cfg, now);
 
     /* A crossing may walk only when its road is stopped and the other is not walking */
@@ -70,8 +86,8 @@ void Crossing_Update(TrafficCrossing *x, const CrossingInputs *in,
     Pedestrian_UpdateState(p2, cfg, now,
                            CarCrossing_IsHorizontalStopped(&x->road) && !Pedestrian_IsWalking(p1));
 
-    Pedestrian_UpdateIndicator(p1, cfg, now);
-    Pedestrian_UpdateIndicator(p2, cfg, now);
+    Pedestrian_UpdateIndicator(p1);
+    Pedestrian_UpdateIndicator(p2);
 }
 
 /**
@@ -96,21 +112,43 @@ uint32_t Crossing_GetLights(const TrafficCrossing *x)
  * Order: P1 W1 P2 W2 G1 R1 G2 R2, where P = pedestrianDelay,
  * W = walkingDelay, G = greenDelay, R = redDelayMax, 1 = PL1 / vertical
  * road and 2 = PL2 / horizontal road. A timer that is not running gives 0.
+ * The times are read from the clock owner's timers through @p left.
  *
  * @param[in]  x          Crossing.
  * @param[in]  cfg        Timing configuration.
+ * @param      left       Reads the time left on a timer (RTOS or software clock).
  * @param      now        Current tick, in ms.
  * @param[out] remaining  Eight remaining times, in ms.
  */
 void Crossing_GetRemaining(const TrafficCrossing *x, const TimingConfig *cfg,
-                           uint32_t now, uint32_t remaining[8])
+                           TimerLeftFn left, uint32_t now,
+                           uint32_t remaining[8])
 {
-    remaining[0] = Pedestrian_RemainingRequest(&x->ped[0], cfg, now);
-    remaining[1] = Pedestrian_RemainingWalk(&x->ped[0], cfg, now);
-    remaining[2] = Pedestrian_RemainingRequest(&x->ped[1], cfg, now);
-    remaining[3] = Pedestrian_RemainingWalk(&x->ped[1], cfg, now);
-    remaining[4] = CarCrossing_RemainingGreen(&x->road, cfg, now, true);
-    remaining[5] = CarCrossing_RemainingRed(&x->road, cfg, now, true);
-    remaining[6] = CarCrossing_RemainingGreen(&x->road, cfg, now, false);
-    remaining[7] = CarCrossing_RemainingRed(&x->road, cfg, now, false);
+    remaining[0] = Pedestrian_RemainingRequest(&x->ped[0], cfg, left, now);
+    remaining[1] = Pedestrian_RemainingWalk(&x->ped[0], left, now);
+    remaining[2] = Pedestrian_RemainingRequest(&x->ped[1], cfg, left, now);
+    remaining[3] = Pedestrian_RemainingWalk(&x->ped[1], left, now);
+    remaining[4] = CarCrossing_RemainingGreen(&x->road, left, now, true);
+    remaining[5] = CarCrossing_RemainingRed(&x->road, cfg, left, now, true);
+    remaining[6] = CarCrossing_RemainingGreen(&x->road, left, now, false);
+    remaining[7] = CarCrossing_RemainingRed(&x->road, cfg, left, now, false);
+}
+
+/**
+ * @brief  Full length of each display bar, in the same order as
+ *         Crossing_GetRemaining().
+ *
+ * @param[in]  cfg    Timing configuration.
+ * @param[out] total  Eight full times, in ms.
+ */
+void Crossing_GetBarTotals(const TimingConfig *cfg, uint32_t total[8])
+{
+    total[0] = cfg->pedestrianDelay;
+    total[1] = cfg->walkingDelay;
+    total[2] = cfg->pedestrianDelay;
+    total[3] = cfg->walkingDelay;
+    total[4] = cfg->greenDelay;
+    total[5] = cfg->redDelayMax;
+    total[6] = cfg->greenDelay;
+    total[7] = cfg->redDelayMax;
 }

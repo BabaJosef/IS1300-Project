@@ -3,7 +3,7 @@
  * @brief   Unit tests for the traffic light project, run on the target
  *          with Test_RunAll() and reported over UART2.
  * @author  Bryan, Josef
- * @date    2026-12-07
+ * @date    2026-12-08
  */
 
 #ifndef INC_TEST_H_
@@ -16,6 +16,11 @@ void Test_RunAll(void);
 void Test_Config_SetDefaults(void);
 void Test_Timer_Elapsed(void);
 void Test_Timer_Remaining(void);
+
+/* Delay timers */
+void Test_DelayTimer_Requests(void);
+void Test_SoftTimer_OneShot(void);
+void Test_SoftTimer_Periodic(void);
 
 /* Debounce */
 void Test_Debounce_Init(void);
@@ -34,6 +39,7 @@ void Test_Pedestrian_IgnoresPressDuringCycle(void);
 void Test_Pedestrian_WaitsForCars(void);
 void Test_Pedestrian_SecondCrossing(void);
 void Test_Pedestrian_Remaining(void);
+void Test_Pedestrian_TimerEvents(void);
 
 /* Car crossing (Task 2) */
 void Test_CarCrossing_Init(void);
@@ -43,9 +49,11 @@ void Test_CarCrossing_Immediate(void);
 void Test_CarCrossing_MaxWait(void);
 void Test_CarCrossing_Safety(void);
 void Test_CarCrossing_Remaining(void);
+void Test_CarCrossing_TimerEvents(void);
 
 /* Complete crossing (Task 3) */
 void Test_Crossing_Safety(void);
 void Test_Crossing_Remaining(void);
+void Test_Crossing_Timers(void);
 
 #endif /* INC_TEST_H_ */
