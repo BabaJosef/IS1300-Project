@@ -16,8 +16,8 @@
 #include "main.h"
 
 /* Private defines -----------------------------------------------------------*/
-#define LD2_PORT  GPIOA        /**< Nucleo user LED LD2. */
-#define LD2_PIN   GPIO_PIN_5
+#define LD2_PORT  GPIOA        /**< Port of the Nucleo user LED LD2. */
+#define LD2_PIN   GPIO_PIN_5   /**< Pin of the Nucleo user LED LD2. */
 
 /* Public functions ----------------------------------------------------------*/
 

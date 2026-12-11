@@ -29,26 +29,26 @@
  *  the result to SR_Write(). Q6 and Q7 of each chip are unused.
  *  @{
  */
-#define TL1_RED     (1UL << 0)
-#define TL1_YELLOW  (1UL << 1)
-#define TL1_GREEN   (1UL << 2)
-#define PL1_RED     (1UL << 3)
-#define PL1_GREEN   (1UL << 4)
-#define PL1_BLUE    (1UL << 5)
+#define TL1_RED     (1UL << 0)  /**< Traffic light 1, red. */
+#define TL1_YELLOW  (1UL << 1)  /**< Traffic light 1, yellow (orange). */
+#define TL1_GREEN   (1UL << 2)  /**< Traffic light 1, green. */
+#define PL1_RED     (1UL << 3)  /**< Pedestrian light 1, red. */
+#define PL1_GREEN   (1UL << 4)  /**< Pedestrian light 1, green. */
+#define PL1_BLUE    (1UL << 5)  /**< Pedestrian light 1, blue indicator. */
 
-#define TL2_RED     (1UL << 8)
-#define TL2_YELLOW  (1UL << 9)
-#define TL2_GREEN   (1UL << 10)
-#define PL2_RED     (1UL << 11)
-#define PL2_GREEN   (1UL << 12)
-#define PL2_BLUE    (1UL << 13)
+#define TL2_RED     (1UL << 8)  /**< Traffic light 2, red. */
+#define TL2_YELLOW  (1UL << 9)  /**< Traffic light 2, yellow (orange). */
+#define TL2_GREEN   (1UL << 10) /**< Traffic light 2, green. */
+#define PL2_RED     (1UL << 11) /**< Pedestrian light 2, red. */
+#define PL2_GREEN   (1UL << 12) /**< Pedestrian light 2, green. */
+#define PL2_BLUE    (1UL << 13) /**< Pedestrian light 2, blue indicator. */
 
-#define TL3_RED     (1UL << 16)
-#define TL3_YELLOW  (1UL << 17)
-#define TL3_GREEN   (1UL << 18)
-#define TL4_RED     (1UL << 19)
-#define TL4_YELLOW  (1UL << 20)
-#define TL4_GREEN   (1UL << 21)
+#define TL3_RED     (1UL << 16) /**< Traffic light 3, red. */
+#define TL3_YELLOW  (1UL << 17) /**< Traffic light 3, yellow (orange). */
+#define TL3_GREEN   (1UL << 18) /**< Traffic light 3, green. */
+#define TL4_RED     (1UL << 19) /**< Traffic light 4, red. */
+#define TL4_YELLOW  (1UL << 20) /**< Traffic light 4, yellow (orange). */
+#define TL4_GREEN   (1UL << 21) /**< Traffic light 4, green. */
 /** @} */
 
 /** @name Input numbers for Inputs_ReadCar() and Inputs_ReadPed()

@@ -38,8 +38,8 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#undef RUN_TESTS         /**< Run the unit tests at start-up. */
-/* #define APP_USE_RTOS */  /**< Uncomment to hand control to FreeRTOS. (Not USE_RTOS: the HAL already defines that name.) */
+#define RUN_TESTS         /**< Run the unit tests at start-up. Comment out to skip them. */
+#define APP_USE_RTOS      /**< Run on FreeRTOS. Comment out for the superloop. (Not USE_RTOS: the HAL already defines that name.) */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/

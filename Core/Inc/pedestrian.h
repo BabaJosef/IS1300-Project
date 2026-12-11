@@ -17,28 +17,28 @@
 /** States of the pedestrian crossing state machine. */
 typedef enum
 {
-    PED_IDLE,
-    PED_WAITING,
-    PED_CAR_STOPPING,
-    PED_WALKING,
-    PED_CAR_STARTING
+    PED_IDLE,          /**< Pedestrian signal red, car signals green. */
+    PED_WAITING,       /**< Request accepted, the indicator toggles. */
+    PED_CAR_STOPPING,  /**< Car signals orange on their way to red. */
+    PED_WALKING,       /**< Pedestrian signal green, car signals red. */
+    PED_CAR_STARTING   /**< Pedestrian signal red, car signals orange on their way to green. */
 
 } PedestrianState;
 
 /** Stores the current state and timing of the pedestrian crossing. */
 typedef struct
 {
-    PedestrianState state;
+    PedestrianState state;  /**< Current state of the state machine. */
 
     uint8_t crossing;       /**< PL1_SW or PL2_SW. */
 
     DelayTimer stateTimer;  /**< Phase of the current state. */
     DelayTimer blinkTimer;  /**< Periodic: toggles the indicator (R1.2). */
 
-    bool requestPending;
-    bool indicatorOn;
+    bool requestPending;    /**< A request was accepted and its cycle is not finished. */
+    bool indicatorOn;       /**< The blue indicator light is on. */
 
-    Debounce button;
+    Debounce button;        /**< Debounce filter of the pedestrian button. */
 
 } PedestrianCrossing;
 

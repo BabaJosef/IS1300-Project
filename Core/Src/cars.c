@@ -16,13 +16,13 @@
 
 /* Private defines -----------------------------------------------------------*/
 
-#define VERTICAL_RED       (TL1_RED    | TL3_RED)
-#define VERTICAL_YELLOW    (TL1_YELLOW | TL3_YELLOW)
-#define VERTICAL_GREEN     (TL1_GREEN  | TL3_GREEN)
+#define VERTICAL_RED       (TL1_RED    | TL3_RED)        /**< Red lights of the vertical road (TL1, TL3). */
+#define VERTICAL_YELLOW    (TL1_YELLOW | TL3_YELLOW)     /**< Yellow lights of the vertical road. */
+#define VERTICAL_GREEN     (TL1_GREEN  | TL3_GREEN)      /**< Green lights of the vertical road. */
 
-#define HORIZONTAL_RED     (TL2_RED    | TL4_RED)
-#define HORIZONTAL_YELLOW  (TL2_YELLOW | TL4_YELLOW)
-#define HORIZONTAL_GREEN   (TL2_GREEN  | TL4_GREEN)
+#define HORIZONTAL_RED     (TL2_RED    | TL4_RED)        /**< Red lights of the horizontal road (TL2, TL4). */
+#define HORIZONTAL_YELLOW  (TL2_YELLOW | TL4_YELLOW)     /**< Yellow lights of the horizontal road. */
+#define HORIZONTAL_GREEN   (TL2_GREEN  | TL4_GREEN)      /**< Green lights of the horizontal road. */
 
 /* Private variables ---------------------------------------------------------*/
 

@@ -16,15 +16,15 @@
 
 /* Private defines -----------------------------------------------------------*/
 
-/** @name Default timing values in ms (placeholders until agreed)
+/** @name Default timing values in ms
  *  @{
  */
-#define DEFAULT_TOGGLE_FREQ_MS       500U
-#define DEFAULT_PEDESTRIAN_DELAY_MS  3000U
-#define DEFAULT_WALKING_DELAY_MS     5000U
-#define DEFAULT_ORANGE_DELAY_MS      2000U
-#define DEFAULT_GREEN_DELAY_MS       6000U
-#define DEFAULT_RED_DELAY_MAX_MS     10000U
+#define DEFAULT_TOGGLE_FREQ_MS       500U    /**< toggleFreq: toggle period of the pedestrian indicator. */
+#define DEFAULT_PEDESTRIAN_DELAY_MS  3000U   /**< pedestrianDelay: button press until the car signals are red. */
+#define DEFAULT_WALKING_DELAY_MS     5000U   /**< walkingDelay: time the pedestrian signal is green. */
+#define DEFAULT_ORANGE_DELAY_MS      2000U   /**< orangeDelay: time a car signal is orange. */
+#define DEFAULT_GREEN_DELAY_MS       6000U   /**< greenDelay: green time when no cars are active. */
+#define DEFAULT_RED_DELAY_MAX_MS     10000U  /**< redDelayMax: longest wait at red while other cars drive. */
 /** @} */
 
 /** Longest time an SPI transfer to the shift registers may take, in ms. */
@@ -40,9 +40,8 @@
 /**
  * @brief  Fill a timing configuration with the default values.
  *
- * Sets every timing value used by the Task 1 and Task 2 state machines
- * from the DEFAULT_* constants in this file. Call it once at start-up;
- * Task 5 can change individual values afterwards.
+ * Sets every timing value used by the state machines from the DEFAULT_*
+ * constants in this file. Call it once at start-up.
  *
  * @param[out] cfg  Configuration to fill. Nothing happens if NULL.
  */

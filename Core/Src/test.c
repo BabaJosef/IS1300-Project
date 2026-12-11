@@ -59,14 +59,14 @@
 /** Time step of the simulated tests, in ms (the control period). */
 #define CONTROL_STEP_MS      10U
 
-/** Largest value the Task 5 UART protocol can carry (16-bit). */
+/** Largest timing value that is accepted, in ms (16-bit). */
 #define MAX_CONFIG_VALUE_MS  65535U
 
-/** Light colours decoded from an LED pattern, for the time-based tests. */
-#define COLOUR_RED     'R'
-#define COLOUR_YELLOW  'Y'
-#define COLOUR_GREEN   'G'
-#define COLOUR_OFF     '-'
+/* Light colours decoded from an LED pattern, for the time-based tests. */
+#define COLOUR_RED     'R'   /**< The red light is on. */
+#define COLOUR_YELLOW  'Y'   /**< The yellow (orange) light is on. */
+#define COLOUR_GREEN   'G'   /**< The green light is on. */
+#define COLOUR_OFF     '-'   /**< No light is on. */
 
 /* Private variables ---------------------------------------------------------*/
 
@@ -163,7 +163,7 @@ void Test_Config_SetDefaults(void)
     CHECK("greenDelay default is 6000 ms",      cfg.greenDelay      == 6000U);
     CHECK("redDelayMax default is 10000 ms",    cfg.redDelayMax     == 10000U);
 
-    /* Every value fits the 16-bit UART protocol (Task 5) */
+    /* Every value is non-zero and fits in 16 bits */
     CHECK("all values are 1..65535 ms",
           ValueInRange(cfg.toggleFreq)  && ValueInRange(cfg.pedestrianDelay) &&
           ValueInRange(cfg.walkingDelay) && ValueInRange(cfg.orangeDelay) &&
@@ -1156,7 +1156,10 @@ void Test_Crossing_Timers(void)
 /* Private functions ---------------------------------------------------------*/
 
 /**
- * @brief  True if a timing value is non-zero and fits the UART protocol.
+ * @brief  True if a timing value is non-zero and fits in 16 bits.
+ *
+ * @param  value  Timing value in ms.
+ * @return true if the value is in the range 1 to MAX_CONFIG_VALUE_MS.
  */
 static bool ValueInRange(uint32_t value)
 {
@@ -1191,6 +1194,12 @@ static char Colour(uint32_t lights, uint32_t red, uint32_t yellow, uint32_t gree
 
 /**
  * @brief  One control step of a pedestrian crossing, as in the Task 1 loop.
+ *
+ * @param  ped          Pedestrian crossing to step.
+ * @param  cfg          Timing configuration.
+ * @param  button       Raw state of the pedestrian button (true = pressed).
+ * @param  carsStopped  The crossed road is red.
+ * @param  now          Simulated time in ms.
  */
 static void Step_Pedestrian(PedestrianCrossing *ped, const TimingConfig *cfg,
                             bool button, bool carsStopped, uint32_t now)
@@ -1210,8 +1219,11 @@ static void Step_Pedestrian(PedestrianCrossing *ped, const TimingConfig *cfg,
 /**
  * @brief  One control step of the car crossing, as in the Task 2 loop.
  *
+ * @param  car         Car crossing to step.
+ * @param  cfg         Timing configuration.
  * @param  vertical    A car is present at TL1 (vertical road).
  * @param  horizontal  A car is present at TL2 (horizontal road).
+ * @param  now         Simulated time in ms.
  */
 static void Step_Car(CarCrossing *car, const TimingConfig *cfg,
                      bool vertical, bool horizontal, uint32_t now)
@@ -1229,6 +1241,11 @@ static void Step_Car(CarCrossing *car, const TimingConfig *cfg,
 
 /**
  * @brief  One control step of the complete crossing, as in the Task 3 loop.
+ *
+ * @param  x    Complete crossing to step.
+ * @param  in   Raw inputs of the car switches and pedestrian buttons.
+ * @param  cfg  Timing configuration.
+ * @param  now  Simulated time in ms.
  */
 static void Step_Crossing(TrafficCrossing *x, const CrossingInputs *in,
                           const TimingConfig *cfg, uint32_t now)

@@ -20,12 +20,12 @@
  *        (TL1, TL3), [1] = PL2 across the horizontal road (TL2, TL4).
  *  @{
  */
-static const uint32_t carRed[2]    = { TL1_RED    | TL3_RED,    TL2_RED    | TL4_RED    };
-static const uint32_t carYellow[2] = { TL1_YELLOW | TL3_YELLOW, TL2_YELLOW | TL4_YELLOW };
-static const uint32_t carGreen[2]  = { TL1_GREEN  | TL3_GREEN,  TL2_GREEN  | TL4_GREEN  };
-static const uint32_t walkRed[2]   = { PL1_RED,   PL2_RED   };
-static const uint32_t walkGreen[2] = { PL1_GREEN, PL2_GREEN };
-static const uint32_t walkBlue[2]  = { PL1_BLUE,  PL2_BLUE  };
+static const uint32_t carRed[2]    = { TL1_RED    | TL3_RED,    TL2_RED    | TL4_RED    };  /**< Red car lights of the crossed road. */
+static const uint32_t carYellow[2] = { TL1_YELLOW | TL3_YELLOW, TL2_YELLOW | TL4_YELLOW };  /**< Yellow car lights of the crossed road. */
+static const uint32_t carGreen[2]  = { TL1_GREEN  | TL3_GREEN,  TL2_GREEN  | TL4_GREEN  };  /**< Green car lights of the crossed road. */
+static const uint32_t walkRed[2]   = { PL1_RED,   PL2_RED   };  /**< Red pedestrian light. */
+static const uint32_t walkGreen[2] = { PL1_GREEN, PL2_GREEN };  /**< Green pedestrian light. */
+static const uint32_t walkBlue[2]  = { PL1_BLUE,  PL2_BLUE  };  /**< Blue indicator light. */
 /** @} */
 
 /* Private function prototypes -----------------------------------------------*/
