@@ -19,6 +19,12 @@
   *
   * The timer service task must have a higher priority than Control
   * (configTIMER_TASK_PRIORITY), so callbacks are never delayed by tasks.
+  *
+  * Task trace (TRACE_TASKS): each task sets its trace variable to 1 while
+  * it works and to 0 before it sleeps, as in the RTOS lab. traceLights
+  * holds the light pattern and changes only when the lights change. Plot
+  * them with the SWV Data Trace Timeline Graph to see execution times,
+  * periods, preemption and the length of each light phase.
   ******************************************************************************
   * @attention
   *
@@ -69,6 +75,15 @@
 
 /** One event flag per delay timer: bit i belongs to timerTable[i]. */
 #define TIMER_FLAGS_ALL       ((1UL << TMR_COUNT) - 1UL)
+
+/** Comment out to remove the SWV task trace. */
+#define TRACE_TASKS
+
+#ifdef TRACE_TASKS
+#define TRACE(var, value)     ((var) = (value))
+#else
+#define TRACE(var, value)     ((void)0)
+#endif
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -78,6 +93,12 @@
 
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN Variables */
+/* SWV trace variables: global so the debugger finds them by name */
+volatile uint8_t  traceControl;     /**< 1 while Control works. */
+volatile uint8_t  traceBrightness;  /**< 1 while Brightness works. */
+volatile uint8_t  traceDisplay;     /**< 1 while Display works. */
+volatile uint32_t traceLights;      /**< Current light pattern (24 bits). */
+
 static TimingConfig    cfg;                     /**< Read-only after start-up. */
 static TrafficCrossing crossing;                /**< Owned by Control. */
 static DelayTimer     *timerTable[TMR_COUNT];   /**< The logic's timers, TMR_ order. */
@@ -207,6 +228,7 @@ static void ControlTask(void *argument)
   uint32_t       remaining[DISPLAY_NUM_BARS];
   uint32_t       flags;
   uint32_t       now;
+  uint32_t       lights;
 
   (void)argument;
 
@@ -221,6 +243,7 @@ static void ControlTask(void *argument)
   {
     /* Wait for a timer event, or sample the inputs after CONTROL_PERIOD_MS */
     flags = osThreadFlagsWait(TIMER_FLAGS_ALL, osFlagsWaitAny, CONTROL_PERIOD_MS);
+    TRACE(traceControl, 1U);
     if ((flags & osFlagsError) != 0U)
     {
       flags = 0U;                       /* timeout: no timer ran out */
@@ -238,11 +261,17 @@ static void ControlTask(void *argument)
 
     Crossing_Update(&crossing, &in, &cfg, now);
     Timers_Apply();
-    SR_Write(Crossing_GetLights(&crossing));
+    lights = Crossing_GetLights(&crossing);
+    SR_Write(lights);
+    if (lights != traceLights)
+    {
+      TRACE(traceLights, lights);       /* one trace event per light change */
+    }
 
     /* Newest remaining times for Display; an unread entry is replaced */
     Crossing_GetRemaining(&crossing, &cfg, Timers_Left, now, remaining);
     (void)xQueueOverwrite((QueueHandle_t)barQueueHandle, remaining);
+    TRACE(traceControl, 0U);
   }
 }
 
@@ -264,7 +293,9 @@ static void BrightnessTask(void *argument)
 
   for (;;)
   {
+    TRACE(traceBrightness, 1U);
     LED_SetBrightness(Brightness_FromAdc(Pot_Read()));
+    TRACE(traceBrightness, 0U);
 
     next += BRIGHTNESS_PERIOD_MS;
     (void)osDelayUntil(next);
@@ -293,8 +324,10 @@ static void DisplayTask(void *argument)
 
   for (;;)
   {
+    TRACE(traceDisplay, 1U);
     (void)osMessageQueueGet(barQueueHandle, remaining, NULL, 0U);
     Display_DrawBars(remaining, total);
+    TRACE(traceDisplay, 0U);
 
     next += DISPLAY_PERIOD_MS;
     (void)osDelayUntil(next);
